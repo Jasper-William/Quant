@@ -8,4 +8,4 @@ Silver 行情按 source/instrument/interval/day.parquet 分区。写前模型验
 
 DuckDB 使用独立内存连接及 UTC 会话，查询 Parquet，不维护多人同时写的 DuckDB 文件。查询最多指定天数、行数和分页偏移；不支持执行用户自定义 SQL。
 
-FRED 独立 source/series Parquet，按系列/观测日/实时有效期去重；真实采集需 API Key。当前宏观分区未纳入行情 coverage 和按日审计，因此宏观覆盖/修订审计仍待权限后验收。
+FRED 独立 source/series Parquet，按系列/观测日/实时有效期去重；真实采集需 API Key。当前宏观分区未纳入行情 coverage 和按日审计，本次已离线复核六序列的覆盖、修订主键、有限数值、版本日期次序及原始引用；常规宏观API覆盖/审计接口仍待扩展。

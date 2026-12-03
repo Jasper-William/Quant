@@ -44,4 +44,4 @@
 
 ## 当前限制
 
-Dukascopy 自动采集需要供应商书面许可，默认关闭；已有单日真实样本保留审计链。FRED 需要自行申请免费 API Key；未提供时明确 BLOCKED。系统闲置会睡眠；登录前无法保证服务运行。同盘备份不是灾难恢复。详见 docs/PROGRESS.md、DATA_SOURCES.md 和 ROADMAP.md。
+Dukascopy 自动采集需要供应商书面许可，默认关闭；已有单日真实样本保留审计链。FRED 密钥已配置并实测通过，六个序列已采集约五年数据和范围内修订，每日调度更新；精确发布时间仍待补充。系统闲置会睡眠；登录前无法保证服务运行。同盘备份不是灾难恢复。详见 docs/PROGRESS.md、DATA_SOURCES.md 和 ROADMAP.md。

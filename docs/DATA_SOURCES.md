@@ -18,10 +18,12 @@
 
 ## FRED / ALFRED
 
-[观测接口](https://fred.stlouisfed.org/docs/api/fred/series_observations.html)、[实时版本语义](https://fred.stlouisfed.org/docs/api/fred/realtime_period.html)、[限速](https://fred.stlouisfed.org/docs/api/fred/errors.html)、[使用条款](https://fred.stlouisfed.org/docs/api/terms_of_use.html)。需用户自行注册免费密钥，写入 .env 的 FRED_API_KEY，当前 BLOCKED。配置包含 FEDFUNDS、DGS10、DFII10、CPIAUCSL、DTWEXBGS、VIXCLS，保留各序列原频率；请求 1/秒低于文档的 120/分钟上限，仍处理429。月度利率/CPI与日度金融序列按发布节奏更新，调度每日检查。
+[观测接口](https://fred.stlouisfed.org/docs/api/fred/series_observations.html)、[实时版本语义](https://fred.stlouisfed.org/docs/api/fred/realtime_period.html)、[限速](https://fred.stlouisfed.org/docs/api/fred/errors.html)、[使用条款](https://fred.stlouisfed.org/docs/api/terms_of_use.html)。密钥已由用户提供并写入受保护的 .env；六序列已于2026-12-03真实采集成功。配置包含 FEDFUNDS、DGS10、DFII10、CPIAUCSL、DTWEXBGS、VIXCLS，保留各序列原频率；请求 1/秒低于文档的 120/分钟上限，仍处理429。月度利率/CPI与日度金融序列按发布节奏更新，调度每日检查。
 
-请求全部 realtime 范围，保留 observation_date、realtime_start、realtime_end、空值和原始响应；后续修订不覆盖既有版本。realtime_start 为版本有效日期，不能冒充精确发布时间；release_date/release_time_utc 未获得时为 null。当前仅可用于日期级版本研究；严禁未经补充发布时刻验证用于日内回测。底层系列可能有第三方版权，不能默认对外分发。
+请求从采集起始日到最新可得版本的 realtime 范围（起点距今需小于2000天，避免JSON版本日期上限），保留 observation_date、realtime_start、realtime_end、空值和原始响应；后续修订不覆盖既有版本。realtime_start 为版本有效日期，不能冒充精确发布时间；release_date/release_time_utc 未获得时为 null。当前仅可用于日期级版本研究；严禁未经补充发布时刻验证用于日内回测。底层系列可能有第三方版权，不能默认对外分发。
 
 ## 扩展源
 
 CoinGlass、Coinbase、Kraken、ETF、链上、经济日历与新闻只预留统一采集器边界；当前不安装付费 SDK、不申请外部账户、不订阅服务。
+
+FRED 本机连接配置 proxy_mode=direct，绕开本机既有代理的TLS连接故障；此选择只作用于该数据源，不修改系统代理。单次复核结果见 TEST_REPORT.md 的 FRED 补充验收。

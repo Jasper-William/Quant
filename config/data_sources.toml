@@ -8,6 +8,7 @@ archive = "https://datafeed.dukascopy.com/datafeed"
 request_seconds = 2.0
 point_value = 1000
 [fred]
+proxy_mode = "direct"
 api = "https://api.stlouisfed.org/fred/series/observations"
 request_seconds = 1.0
 series = ["FEDFUNDS", "DGS10", "DFII10", "CPIAUCSL", "DTWEXBGS", "VIXCLS"]

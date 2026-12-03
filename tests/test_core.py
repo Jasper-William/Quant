@@ -143,7 +143,8 @@ def test_fred_vintages_preserved(settings,monkeypatch):
     settings.secrets['FRED_API_KEY']='fixture_not_a_real_key'
     class Fixture:
         def get(self,url,params):
-            assert params['realtime_start']=='1776-07-04'
+            assert params['realtime_start']=='2024-01-01'
+            assert params['realtime_end']=='9999-12-31'
             return json.dumps({'count':2,'observations':[{'date':'2024-01-01','realtime_start':'2024-02-01','realtime_end':'2024-03-01','value':'1.0'},{'date':'2024-01-01','realtime_start':'2024-03-02','realtime_end':'9999-12-31','value':'1.1'}]}).encode()
     rows=fred_series(settings,Fixture(),'CPIAUCSL',date(2024,1,1),date(2024,1,31))
     assert len(rows)==2 and rows[0]['value']!=rows[1]['value']
@@ -185,3 +186,22 @@ def test_backup_retention_is_explicit(settings):
     assert len(list(settings.backups.iterdir()))==2
     assert prune(settings,confirm_delete=True)['dry_run'] is False
     assert len(list(settings.backups.iterdir()))==1
+
+def test_fred_vintage_range_limit(settings):
+    from datetime import timedelta
+    from dorothy.core import UTC
+    settings.secrets['FRED_API_KEY']='fixture_not_a_real_key'
+    start=datetime.now(UTC).date()-timedelta(days=2000)
+    with pytest.raises(ValueError,match='2000'):
+        fred_series(settings,None,'DGS10',start,date.today())
+
+def test_fred_pagination_keeps_revisions(settings):
+    settings.secrets['FRED_API_KEY']='fixture_not_a_real_key'
+    offsets=[]
+    class Fixture:
+        def get(self,url,params):
+            offsets.append(params['offset'])
+            return json.dumps({'count':2,'observations':[{'date':'2024-01-01','realtime_start':'2024-02-01' if params['offset']==0 else '2024-03-01','realtime_end':'2024-02-29' if params['offset']==0 else '9999-12-31','value':'1.0' if params['offset']==0 else '1.1'}]}).encode()
+    rows=fred_series(settings,Fixture(),'CPIAUCSL',date(2024,1,1),date(2024,1,31))
+    assert offsets==[0,1] and len(rows)==2
+    assert rows[0]['value']==1.0 and rows[1]['value']==1.1

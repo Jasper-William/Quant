@@ -20,7 +20,8 @@ class Fetcher:
     def __init__(self, s, source):
         self.s, self.source = s, source
         self.last = 0.0
-        self.client = httpx.Client(timeout=30, follow_redirects=False, proxy=s.secret('HTTPS_PROXY') or None, headers={'User-Agent':'DOROTHY-CORE/1.0 personal-research'})
+        direct=s.config[source].get('proxy_mode')=='direct'
+        self.client = httpx.Client(timeout=30, follow_redirects=False, trust_env=not direct, proxy=None if direct else s.secret('HTTPS_PROXY') or None, headers={'User-Agent':'DOROTHY-CORE/1.0 personal-research'})
     def close(self): self.client.close()
     def get(self, url, params=None):
         for attempt in range(4):
@@ -138,9 +139,11 @@ def aggregate_duka(rows,interval):
 def fred_series(s, f, series, start, end):
     key=s.secret('FRED_API_KEY')
     if not key: raise Blocked('缺少 FRED_API_KEY：请自行注册免费密钥并写入 .env')
+    if (datetime.now(UTC).date()-start).days>=2000:
+        raise ValueError('FRED单次版本日期范围需小于2000天；当前支持最近五年，请缩小范围')
     offset=0; all_rows=[]
     while True:
-        content=f.get(s.config['fred']['api'],dict(api_key=key,file_type='json',series_id=series,observation_start=str(start),observation_end=str(end),realtime_start='1776-07-04',realtime_end='9999-12-31',limit=10000,offset=offset))
+        content=f.get(s.config['fred']['api'],dict(api_key=key,file_type='json',series_id=series,observation_start=str(start),observation_end=str(end),realtime_start=str(start),realtime_end='9999-12-31',output_type=1,limit=10000,offset=offset))
         raw=bronze(s,'fred',content,f'{series}:{start}:{end}:offset={offset}')
         response=json.loads(content)
         for row in response['observations']:

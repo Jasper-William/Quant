@@ -1,0 +1,25 @@
+# 本地 API
+
+默认 http://127.0.0.1:8765。GET /health 返回最小存活状态，其他端点包括 /docs、/openapi.json 必须提供 Authorization: Bearer 密钥。密钥由 init 生成于权限600的 .env。
+
+成功格式 {ok:true,data:...}，失败格式 {ok:false,error:...}。401 认证、422 参数、429 超限、500 内部错误。每分钟120个认证请求，每页1–1000条，偏移最多100000，最多读取配置上限天数。未显式指定日期时查询最近366天分区；历史研究请明确指定日期。区间按 UTC 日期包含两端。
+
+端点：/system/status、/system/resources、/data/sources、/data/assets、/data/coverage、/data/quality、/market/ohlcv、/market/latest、/jobs/status、/jobs/history。数据质量返回最近后台审计结果，避免 HTTP 触发全盘扫描。任务历史 limit/offset 支持分页。
+
+行情参数：instrument_id、interval、start、end、limit、offset、quote_type。黄金必须选择 DUKASCOPY:XAUUSD 和 bid 或 ask；BTC 默认 BINANCE:SPOT:BTCUSDT / trade。latest 仅表示已保存数据的最新闭合 K 线，不等于实时市场状态。
+
+安全读取示例（在项目根目录执行，不打印密钥）：
+
+```python
+from dorothy.core import Settings
+import httpx
+s = Settings()
+r = httpx.get('http://127.0.0.1:8765/market/ohlcv',
+    headers={'Authorization': 'Bearer ' + s.secret('DOROTHY_API_TOKEN')},
+    params={'start': '2026-11-30', 'end': '2026-11-30', 'limit': 24},
+    trust_env=False)
+r.raise_for_status()
+print(r.json())
+```
+
+V1 无写接口、无 CORS 开放、无代理转发、无自定义 SQL；单一只读 Token，尚无多用户权限管理。/openapi.json 是经认证的标准 OpenAPI，/docs 返回入口说明。未绑定域名，未启用 Tailscale，未监听公网。

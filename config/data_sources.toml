@@ -1,0 +1,13 @@
+[binance]
+archive = "https://data.binance.vision/data/spot/daily/klines"
+api = "https://data-api.binance.vision/api/v3/klines"
+request_seconds = 1.0
+[dukascopy]
+automation_authorized = false
+archive = "https://datafeed.dukascopy.com/datafeed"
+request_seconds = 2.0
+point_value = 1000
+[fred]
+api = "https://api.stlouisfed.org/fred/series/observations"
+request_seconds = 1.0
+series = ["FEDFUNDS", "DGS10", "DFII10", "CPIAUCSL", "DTWEXBGS", "VIXCLS"]

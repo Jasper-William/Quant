@@ -1,0 +1,10 @@
+[scheduler]
+health = 60
+market = 300
+integrity = 3600
+macro = 86400
+backup = 86400
+audit = 604800
+report = 2592000
+initial_history_days = 7
+max_days_per_run = 14

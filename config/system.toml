@@ -1,0 +1,10 @@
+[system]
+host = "127.0.0.1"
+port = 8765
+threads = 2
+duckdb_memory = "512MB"
+max_query_rows = 1000
+max_query_days = 366
+api_requests_per_minute = 120
+log_bytes = 5242880
+log_backups = 3

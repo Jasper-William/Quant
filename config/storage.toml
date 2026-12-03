@@ -1,0 +1,8 @@
+[storage]
+root = "storage"
+backup_root = "backups"
+warning_free_percent = 20
+pause_free_percent = 10
+max_download_bytes = 67108864
+backup_keep = 7
+temporary_retention_hours = 24

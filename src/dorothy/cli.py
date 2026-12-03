@@ -1,0 +1,85 @@
+import argparse
+from datetime import date, datetime, timedelta
+import json
+import sys
+from .core import Settings, setup_logs, UTC
+
+def parser():
+    p=argparse.ArgumentParser(prog='dorothy',description='DOROTHY CORE 本地数据基础设施')
+    sub=p.add_subparsers(dest='command',required=True)
+    for name,help_ in [('init','初始化本地目录与随机密钥'),('status','查看资源、任务及数据状态'),('doctor','检测资源及配置'),('start','加载用户级 LaunchAgent（登录后运行）'),('stop','卸载本项目后台服务'),('restart','重启本项目后台服务'),('serve','前台启动本地 API'),('scheduler','前台运行调度器'),('logs','查看最近日志'),('report','生成系统报告'),('gold','计算基础波动率示例'),('launchd','生成用户级服务配置，不安装')]:
+        sub.add_parser(name,help=help_)
+    data=sub.add_parser('data',help='数据源、采集和质量检查').add_subparsers(dest='action',required=True)
+    for name in ('sources','validate','coverage'): data.add_parser(name,help={'sources':'列出数据源和权限','validate':'检查校验值、重复及缺口','coverage':'查看已入库覆盖范围'}[name])
+    for name in ('sync','backfill'):
+        d=data.add_parser(name,help='逐日采集，日期包含两端；已完成日自动跳过')
+        d.add_argument('--source',choices=['binance','dukascopy','fred'],default='binance',help='数据提供商')
+        d.add_argument('--interval',choices=['1m','1h','1d'],default='1h',help='行情周期')
+        d.add_argument('--start',type=date.fromisoformat,help='UTC 起始日期 YYYY-MM-DD，默认昨天')
+        d.add_argument('--end',type=date.fromisoformat,help='UTC 结束日期，默认昨天')
+        d.add_argument('--force',action='store_true',help='重新获取已完成日，用于修订或缺失修复')
+    b=sub.add_parser('backup',help='备份、校验及恢复到新目录').add_subparsers(dest='action',required=True)
+    b.add_parser('create',help='创建本地一致性恢复副本')
+    v=b.add_parser('verify',help='校验备份文件与 SQLite'); v.add_argument('path')
+    r=b.add_parser('restore',help='恢复到全新目录，拒绝覆盖'); r.add_argument('path'); r.add_argument('target')
+    return p
+
+def main():
+    args=parser().parse_args(); s=Settings()
+    try:
+        if args.command=='init': s.init(); output={'status':'INITIALIZED','home':str(s.home)}
+        else:
+            if not (s.storage/'metadata/core.sqlite').exists(): raise RuntimeError('请先执行 dorothy init')
+            setup_logs(s)
+            if args.command in ('status','doctor','report'):
+                from .monitor import status
+                output=status(s)
+                if args.command=='report':
+                    from .core import atomic_bytes
+                    atomic_bytes(s.home/'logs/system-report.json',json.dumps(output,default=str).encode())
+            elif args.command=='data':
+                from .storage import coverage,audit
+                if args.action=='sources': output=[{'source':'binance','status':'READY'},{'source':'dukascopy','status':'READY' if s.config['dukascopy'].get('automation_authorized') else 'BLOCKED: 需要供应商自动采集书面许可'},{'source':'fred','status':'READY' if s.secret('FRED_API_KEY') else 'BLOCKED: 缺少 FRED_API_KEY'}]
+                elif args.action=='coverage': output=coverage(s)
+                elif args.action=='validate':
+                    from .core import lock
+                    with lock(s): output=audit(s)
+                    with s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('last_audit',json.dumps(output)))
+                else:
+                    from .pipeline import sync
+                    yesterday=datetime.now(UTC).date()-timedelta(days=1)
+                    if args.action=='backfill' and args.source=='binance' and not args.force:
+                        from .pipeline import backfill_monthly
+                        output=backfill_monthly(s,args.start or yesterday,args.end or yesterday,args.interval)
+                    else: output=sync(s,args.source,args.start or yesterday,args.end or yesterday,args.interval,args.force)
+            elif args.command=='backup':
+                from .backup import create,verify,restore_copy
+                output=create(s) if args.action=='create' else verify(args.path) if args.action=='verify' else restore_copy(args.path,args.target)
+            elif args.command in ('start','stop','restart','launchd'):
+                from .launchd import generate,control
+                if args.command=='launchd': output=generate(s)
+                elif args.command=='restart': control(s,'stop'); output=control(s,'start')
+                else: output=control(s,args.command)
+            elif args.command=='serve':
+                import uvicorn
+                from .api import create_app
+                if s.system['host']!='127.0.0.1': raise RuntimeError('V1 仅允许绑定 127.0.0.1')
+                if not s.secret('DOROTHY_API_TOKEN'): raise RuntimeError('缺少 API 密钥')
+                uvicorn.run(create_app(s),host='127.0.0.1',port=s.system['port'],workers=1,access_log=False)
+                return
+            elif args.command=='scheduler':
+                from .scheduler import run
+                run(s); return
+            elif args.command=='gold':
+                from .storage import gold_example
+                output=gold_example(s)
+            elif args.command=='logs':
+                p=s.home/'logs/core.log'; output=p.read_text()[-12000:] if p.exists() else '尚无日志'
+        print(json.dumps(output,ensure_ascii=False,indent=2,default=str))
+    except Exception as exc:
+        # Exception text may contain a credential-bearing external URL.
+        safe=isinstance(exc,(ValueError,RuntimeError))
+        print(json.dumps({'ok':False,'error':str(exc) if safe else type(exc).__name__},ensure_ascii=False),file=sys.stderr)
+        raise SystemExit(1)
+
+if __name__=='__main__': main()

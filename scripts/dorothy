@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+DOROTHY_PROJECT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export DOROTHY_HOME="$DOROTHY_PROJECT"
+exec "$DOROTHY_PROJECT/.venv/bin/dorothy" "$@"

@@ -38,7 +38,9 @@ def write_candles(s, rows):
         path.parent.mkdir(parents=True, exist_ok=True)
         part = part.drop('day')
         if path.exists():
-            part = pl.concat([pl.read_parquet(path), part], how='vertical_relaxed').unique(subset=KEY, keep='last')
+            with s.db() as db: prior=db.execute('SELECT sha256 FROM partitions WHERE path=?',(str(path.relative_to(s.storage)),)).fetchone()
+            intact=prior is not None and digest(path.read_bytes())==prior['sha256']
+            if intact: part = pl.concat([pl.read_parquet(path), part], how='vertical_relaxed').unique(subset=KEY, keep='last')
         part = part.sort(KEY)
         temp = path.with_suffix('.' + secrets.token_hex(6) + '.tmp')
         part.write_parquet(temp, compression='zstd')
@@ -85,8 +87,19 @@ def audit(s):
             expected = 86400 // SECONDS[p['interval']]
             if group.height < expected:
                 issues.append(dict(path=p['path'], quote_type=key[0], error='missing_bars' if p['source']=='binance' else 'calendar_review_required', expected=expected, actual=group.height))
+    from datetime import date, timedelta
+    groups={}
+    for p in parts:
+        groups.setdefault((p['source'],p['instrument'],p['interval']),set()).add(p['day'])
+    for (source,instrument,interval),days in groups.items():
+        day=date.fromisoformat(min(days)); stop=date.fromisoformat(max(days))
+        while day<=stop:
+            if str(day) not in days:
+                issues.append(dict(source=source,instrument=instrument,interval=interval,day=str(day),error='missing_partition' if source=='binance' else 'calendar_review_required'))
+            day+=timedelta(days=1)
     tracked = {p['path'] for p in parts}
     for path in (s.storage / 'silver').rglob('*.parquet'):
+        if 'fred' in path.relative_to(s.storage).parts: continue
         if str(path.relative_to(s.storage)) not in tracked: issues.append(dict(path=str(path), error='orphan_partition'))
     return dict(checked=len(parts), issues=issues, status='WARNING' if issues else 'INFO', checked_at=now())
 

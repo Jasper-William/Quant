@@ -8,3 +8,6 @@ max_query_days = 366
 api_requests_per_minute = 120
 log_bytes = 5242880
 log_backups = 3
+
+memory_warning_percent = 85
+memory_critical_percent = 95

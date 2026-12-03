@@ -8,3 +8,5 @@ Phase 1–6：进行中。以实际执行的验证更新状态，不把适配器
 Phase 1：CLI init/doctor/--help 与 compileall 实际运行；依赖环境建立。测试发现缺失 pytz，已补充。
 
 Phase 2：完成 SQLite、Bronze 和按日 Parquet；DuckDB 强制 UTC；22 项测试通过，其中包含写入中断与恢复校验。
+
+Phase 3：BTC 真实归档及黄金单日 Bid/Ask 样本已入库；首次回填检测到2023-03-24少一根小时柱，未补造。FRED 缺少 Key、黄金自动获取缺少供应商许可，均 BLOCKED。

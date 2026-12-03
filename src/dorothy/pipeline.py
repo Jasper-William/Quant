@@ -8,7 +8,7 @@ from .storage import write_candles, bronze
 
 def sync(s, source, start, end, interval='1h', force=False):
     if source=='dukascopy' and not s.config['dukascopy'].get('automation_authorized',False):
-        raise Blocked('Dukascopy 自动采集暂停：需供应商书面许可；保留已验证样本与本地导入能力')
+        raise Blocked('Dukascopy 自动采集暂停：需供应商书面许可；保留已验证样本和适配器，等待许可')
     if start>end or end>datetime.now(UTC).date(): raise ValueError('日期区间无效或超出当前日期')
     if interval not in ('1m','1h','1d'): raise ValueError('不支持的周期')
     out=[]

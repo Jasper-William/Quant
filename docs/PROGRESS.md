@@ -10,3 +10,5 @@ Phase 1：CLI init/doctor/--help 与 compileall 实际运行；依赖环境建�
 Phase 2：完成 SQLite、Bronze 和按日 Parquet；DuckDB 强制 UTC；22 项测试通过，其中包含写入中断与恢复校验。
 
 Phase 3：BTC 真实归档及黄金单日 Bid/Ask 样本已入库；首次回填检测到2023-03-24少一根小时柱，未补造。FRED 缺少 Key、黄金自动获取缺少供应商许可，均 BLOCKED。
+
+Phase 4：已创建并校验 launchd plist；本地 API LaunchAgent 成功加载，备份创建/校验成功，恢复及源文件隔离测试通过。调度服务待五年回填结束后加载。当前27项自动化测试通过。

@@ -17,3 +17,4 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .DS_Store
+infrastructure/launchd/*.plist

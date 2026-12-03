@@ -67,7 +67,7 @@ class Settings:
             ''')
         from .models import ASSETS
         with self.db() as db:
-            db.executemany('INSERT OR REPLACE INTO assets VALUES (?, ?)', [(a['instrument_id'], json.dumps(a)) for a in ASSETS])
+            db.executemany('INSERT OR IGNORE INTO assets VALUES (?, ?)', [(a['instrument_id'], json.dumps(a)) for a in ASSETS])
     @contextlib.contextmanager
     def db(self):
         db = sqlite3.connect(self.storage / 'metadata' / 'core.sqlite', timeout=30)

@@ -84,7 +84,14 @@ def backfill_monthly(s, start, end, interval):
                     else:
                         usage=shutil.disk_usage(s.storage)
                         if usage.free/usage.total*100<s.config['storage']['pause_free_percent']: raise Blocked('磁盘不足，暂停下载')
-                        rows=binance_day(s,f,month,interval,monthly=True)
+                        try:
+                            rows=binance_day(s,f,month,interval,monthly=True)
+                        except NoData:
+                            rows=[]
+                            day=begin
+                            while day<=stop:
+                                rows.extend(binance_day(s,f,day,interval))
+                                day+=timedelta(days=1)
                         selected=[r for r in rows if begin<=r['open_time_utc'].date()<=stop]
                         expected=((stop-begin).days+1)*86400//{'1m':60,'1h':3600,'1d':86400}[interval]
                         count=write_candles(s,selected)
@@ -103,3 +110,18 @@ def backfill_monthly(s, start, end, interval):
             month=(month_end+timedelta(days=1))
     finally: f.close()
     return output
+
+
+def reprocess_duka(s, day, interval):
+    """Rebuild existing personal samples; no network access or new acquisition."""
+    from .collectors import decode_duka, aggregate_duka
+    rows=[]
+    with lock(s), job(s,'reprocess:dukascopy:'+interval):
+        for side in ('bid','ask'):
+            suffix=f"XAUUSD/{day.year}/{day.month-1:02}/{day.day:02}/{side.upper()}_candles_min_1.bi5"
+            with s.db() as db: raw=db.execute('SELECT * FROM raw WHERE source=? AND reference LIKE ?',('dukascopy','%'+suffix)).fetchone()
+            if raw is None: raise Blocked('本地没有该日原始样本，未发起网络采集')
+            content=(s.storage/raw['path']).read_bytes()
+            if digest(content)!=raw['sha256']: raise ValueError('原始文件校验失败')
+            rows.extend(decode_duka(content,day,s.config['dukascopy']['point_value'],raw['sha256'],side))
+        return dict(day=str(day),interval=interval,rows=write_candles(s,aggregate_duka(rows,interval)),network_access=False)

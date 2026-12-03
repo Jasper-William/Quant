@@ -48,6 +48,8 @@ def tick(s):
                 atomic_bytes(s.home/'logs'/f'{task}.json',json.dumps(status(s),default=str).encode())
             with s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('schedule:'+task,str(time.time())))
         except Exception as exc:
+            if task=='macro' and not s.secret('FRED_API_KEY'):
+                with s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('schedule:'+task,str(time.time())))
             logging.getLogger('dorothy').warning('schedule=%s failure=%s retry_next_tick=true',task,type(exc).__name__)
     with s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('scheduler_heartbeat',now()))
 

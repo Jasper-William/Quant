@@ -48,3 +48,17 @@ def restore_copy(path, target):
     if target.exists(): raise ValueError('恢复目的地必须不存在，禁止覆盖现有文件')
     shutil.copytree(path,target)
     return dict(path=str(target),verification=verify(target))
+
+def prune(s, confirm_delete=False):
+    """Explicit opt-in deletion of this application's verified backup sets only."""
+    keep=s.config['storage']['backup_keep']
+    if keep<1: raise ValueError('至少保留一份备份')
+    import re
+    with lock(s):
+        candidates=sorted(p for p in s.backups.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'\d{4}-\d{2}-\d{2}T[\d._]+-[0-9a-f]{6}',p.name) and (p/'manifest.json').is_file())
+        remove=candidates[:-keep]
+        for p in remove: verify(p)
+        result=dict(dry_run=not confirm_delete,keep=keep,paths=[str(p) for p in remove])
+        if confirm_delete:
+            for p in remove: shutil.rmtree(p)
+        return result

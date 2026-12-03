@@ -11,6 +11,9 @@ def parser():
         sub.add_parser(name,help=help_)
     data=sub.add_parser('data',help='数据源、采集和质量检查').add_subparsers(dest='action',required=True)
     for name in ('sources','validate','coverage'): data.add_parser(name,help={'sources':'列出数据源和权限','validate':'检查校验值、重复及缺口','coverage':'查看已入库覆盖范围'}[name])
+    r=data.add_parser('reprocess',help='从已有黄金原始样本重建分区，不访问网络')
+    r.add_argument('--day',type=date.fromisoformat,required=True,help='已有原始样本的UTC日期')
+    r.add_argument('--interval',choices=['1m','1h','1d'],default='1h',help='重建周期')
     for name in ('sync','backfill'):
         d=data.add_parser(name,help='逐日采集，日期包含两端；已完成日自动跳过')
         d.add_argument('--source',choices=['binance','dukascopy','fred'],default='binance',help='数据提供商')
@@ -20,6 +23,8 @@ def parser():
         d.add_argument('--force',action='store_true',help='重新获取已完成日，用于修订或缺失修复')
     b=sub.add_parser('backup',help='备份、校验及恢复到新目录').add_subparsers(dest='action',required=True)
     b.add_parser('create',help='创建本地一致性恢复副本')
+    prune=b.add_parser('prune',help='预览按保留数裁剪备份；删除必须显式确认')
+    prune.add_argument('--confirm-delete',action='store_true',help='确认永久删除列出的旧备份，默认仅预览')
     v=b.add_parser('verify',help='校验备份文件与 SQLite'); v.add_argument('path')
     r=b.add_parser('restore',help='恢复到全新目录，拒绝覆盖'); r.add_argument('path'); r.add_argument('target')
     return p
@@ -41,6 +46,9 @@ def main():
                 from .storage import coverage,audit
                 if args.action=='sources': output=[{'source':'binance','status':'READY'},{'source':'dukascopy','status':'READY' if s.config['dukascopy'].get('automation_authorized') else 'BLOCKED: 需要供应商自动采集书面许可'},{'source':'fred','status':'READY' if s.secret('FRED_API_KEY') else 'BLOCKED: 缺少 FRED_API_KEY'}]
                 elif args.action=='coverage': output=coverage(s)
+                elif args.action=='reprocess':
+                    from .pipeline import reprocess_duka
+                    output=reprocess_duka(s,args.day,args.interval)
                 elif args.action=='validate':
                     from .core import lock
                     with lock(s): output=audit(s)
@@ -53,8 +61,9 @@ def main():
                         output=backfill_monthly(s,args.start or yesterday,args.end or yesterday,args.interval)
                     else: output=sync(s,args.source,args.start or yesterday,args.end or yesterday,args.interval,args.force)
             elif args.command=='backup':
-                from .backup import create,verify,restore_copy
-                output=create(s) if args.action=='create' else verify(args.path) if args.action=='verify' else restore_copy(args.path,args.target)
+                from .backup import create,verify,restore_copy,prune
+                if args.action=='prune': output=prune(s,args.confirm_delete)
+                else: output=create(s) if args.action=='create' else verify(args.path) if args.action=='verify' else restore_copy(args.path,args.target)
             elif args.command in ('start','stop','restart','launchd'):
                 from .launchd import generate,control
                 if args.command=='launchd': output=generate(s)

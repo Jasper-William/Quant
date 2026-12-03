@@ -50,6 +50,10 @@ def write_candles(s, rows):
         os.replace(temp, path)
         with s.db() as db:
             db.execute('INSERT OR REPLACE INTO partitions VALUES (?,?,?,?,?,?,?,?)', (str(path.relative_to(s.storage)), source, instrument, interval, str(day), part.height, sha, now()))
+            asset=db.execute('SELECT metadata FROM assets WHERE instrument_id=?',(instrument,)).fetchone()
+            if asset:
+                metadata=json.loads(asset['metadata']); metadata['updated_at']=now()
+                db.execute('UPDATE assets SET metadata=? WHERE instrument_id=?',(json.dumps(metadata),instrument))
         total += part.height
     return total
 
@@ -74,6 +78,7 @@ def query(s, instrument='BINANCE:SPOT:BTCUSDT', interval='1h', start=None, end=N
 
 def audit(s):
     issues = []
+    completeness={}
     with s.db() as db: parts = [dict(r) for r in db.execute('SELECT * FROM partitions')]
     for p in parts:
         path = s.storage / p['path']
@@ -84,7 +89,13 @@ def audit(s):
             issues.append(dict(path=p['path'], error='row_count_or_duplicate'))
         for row in df.iter_rows(named=True): Candle.model_validate(row)
         for key, group in df.partition_by('quote_type', as_dict=True).items():
-            expected = 86400 // SECONDS[p['interval']]
+            from datetime import datetime, timezone
+            current=datetime.now(timezone.utc)
+            elapsed=(current.hour*3600+current.minute*60+current.second) if p['day']==current.date().isoformat() else 86400
+            expected = elapsed // SECONDS[p['interval']]
+            metrics=completeness.setdefault(p['source'],{'expected_bars':0,'observed_bars':0})
+            metrics['expected_bars']+=expected
+            metrics['observed_bars']+=group.height
             if group.height < expected:
                 issues.append(dict(path=p['path'], quote_type=key[0], error='missing_bars' if p['source']=='binance' else 'calendar_review_required', expected=expected, actual=group.height))
     from datetime import date, timedelta
@@ -101,7 +112,8 @@ def audit(s):
     for path in (s.storage / 'silver').rglob('*.parquet'):
         if 'fred' in path.relative_to(s.storage).parts: continue
         if str(path.relative_to(s.storage)) not in tracked: issues.append(dict(path=str(path), error='orphan_partition'))
-    return dict(checked=len(parts), issues=issues, status='WARNING' if issues else 'INFO', checked_at=now())
+    for metrics in completeness.values(): metrics['estimated_missing_rate']=max(0,1-metrics['observed_bars']/metrics['expected_bars']) if metrics['expected_bars'] else None
+    return dict(completeness=completeness,checked=len(parts), issues=issues, status='WARNING' if issues else 'INFO', checked_at=now())
 
 def gold_example(s):
     import numpy as np

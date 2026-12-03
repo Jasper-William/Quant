@@ -3,6 +3,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+import time
 
 def generate(s):
     out=s.home/'infrastructure/launchd'
@@ -22,9 +23,16 @@ def control(s, action):
         generate(s)
         for service in ('api','scheduler'):
             path=s.home/f'infrastructure/launchd/local.dorothy.{service}.plist'
+            existing=subprocess.run(['launchctl','print',domain+'/local.dorothy.'+service],capture_output=True)
+            if existing.returncode==0: continue
             result=subprocess.run(['launchctl','bootstrap',domain,str(path)],capture_output=True,text=True)
             if result.returncode: raise RuntimeError('LaunchAgent 加载失败；请查看 launchctl print gui/$(id -u)/local.dorothy.'+service)
     else:
         for service in ('api','scheduler'):
-            subprocess.run(['launchctl','bootout',domain+'/local.dorothy.'+service],check=False,capture_output=True)
+            label=domain+'/local.dorothy.'+service
+            subprocess.run(['launchctl','bootout',label],check=False,capture_output=True)
+            for _ in range(100):
+                if subprocess.run(['launchctl','print',label],capture_output=True).returncode: break
+                time.sleep(0.1)
+            else: raise RuntimeError('服务停止尚未完成，请稍后重试')
     return {'action':action,'domain':domain}

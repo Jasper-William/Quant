@@ -39,6 +39,7 @@ class Fetcher:
                     for chunk in response.iter_bytes():
                         content.extend(chunk)
                         if len(content)>self.s.config['storage']['max_download_bytes']: raise ValueError('下载文件超过资源限制')
+                    with self.s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('network:'+self.source,json.dumps({'status':'last_request_succeeded','timestamp':now()})))
                     return bytes(content)
             except (httpx.TimeoutException, httpx.NetworkError):
                 if attempt == 3: raise Blocked('网络连接失败，任务可重试') from None
@@ -79,7 +80,12 @@ def binance_day(s, f, day, interval, live=False, monthly=False):
     root=s.config['binance']['archive'].replace('/daily/','/monthly/') if monthly else s.config['binance']['archive']
     label=day.strftime('%Y-%m') if monthly else str(day)
     url=f"{root}/BTCUSDT/{interval}/BTCUSDT-{interval}-{label}.zip"
-    content=f.get(url)
+    try:
+        content=f.get(url)
+    except NoData:
+        if not monthly:
+            return binance_day(s,f,day,interval,live=True)
+        raise
     check=f.get(url+'.CHECKSUM').decode().split()[0]
     if digest(content)!=check: raise ValueError('Binance 官方 SHA256 校验失败')
     raw=bronze(s,'binance',content,url)
@@ -102,6 +108,7 @@ def decode_duka(content, day, point_value, raw, side):
         if min(op,cl,lo,hi)<=0: continue
         r=base('dukascopy','1m',start+timedelta(seconds=sec),raw,side)
         r.update(open=op/point_value,close=cl/point_value,low=lo/point_value,high=hi/point_value)
+        if vol==0 and op==cl==lo==hi: r['quality_status']='provider_placeholder'
         rows.append(r)
     return rows
 
@@ -112,16 +119,19 @@ def duka_day(s, f, day, interval):
         content=f.get(url)
         raw=bronze(s,'dukascopy',content,url)
         rows.extend(decode_duka(content,day,s.config['dukascopy']['point_value'],raw,side))
+    return aggregate_duka(rows,interval)
+
+def aggregate_duka(rows,interval):
     if interval=='1m': return rows
     out=[]
     for side in ('bid','ask'):
         frame=pl.DataFrame([r for r in rows if r['quote_type']==side]).sort('open_time_utc')
         if frame.is_empty(): continue
-        grouped=frame.group_by_dynamic('open_time_utc',every=interval).agg(pl.col('open').first(),pl.col('high').max(),pl.col('low').min(),pl.col('close').last(),pl.col('raw_reference').first(),pl.len().alias('minutes'))
+        grouped=frame.group_by_dynamic('open_time_utc',every=interval).agg(pl.col('open').first(),pl.col('high').max(),pl.col('low').min(),pl.col('close').last(),pl.col('raw_reference').first(),pl.len().alias('minutes'),(pl.col('quality_status')=='provider_placeholder').sum().alias('placeholders'))
         for g in grouped.iter_rows(named=True):
             r=base('dukascopy',interval,g['open_time_utc'],g['raw_reference'],side)
             r.update({k:g[k] for k in ('open','high','low','close')})
-            r['quality_status']='calendar_review_required' if g['minutes']<SECONDS[interval]//60 else 'validated'
+            r['quality_status']='calendar_review_required' if g['minutes']<SECONDS[interval]//60 or g['placeholders']>0 else 'validated'
             out.append(r)
     return out
 

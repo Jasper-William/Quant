@@ -42,7 +42,9 @@ def create_app(settings=None):
     @app.get('/data/sources',dependencies=[Depends(auth)])
     def sources(): return result([{'source':n,'enabled':(bool(s.secret('FRED_API_KEY')) if n=='fred' else s.config['dukascopy'].get('automation_authorized',False) if n=='dukascopy' else True)} for n in ('binance','dukascopy','fred')])
     @app.get('/data/assets',dependencies=[Depends(auth)])
-    def assets(): return result(ASSETS)
+    def assets():
+        import json
+        with s.db() as db: return result([json.loads(r['metadata']) for r in db.execute('SELECT metadata FROM assets ORDER BY instrument_id')])
     @app.get('/data/coverage',dependencies=[Depends(auth)])
     def data_coverage(): return result(coverage(s))
     @app.get('/data/quality',dependencies=[Depends(auth)])

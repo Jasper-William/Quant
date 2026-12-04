@@ -1,4 +1,4 @@
-# DOROTHY CORE
+
 
 
 Personal Financial Data Infrastructure & Quantitative Research Platform

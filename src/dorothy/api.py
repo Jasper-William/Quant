@@ -15,10 +15,14 @@ from .monitor import resources, status
 def create_app(settings=None):
     s=settings or Settings()
     app=FastAPI(title='DOROTHY CORE',version=__version__,docs_url=None,redoc_url=None,openapi_url=None)
+    from .terminal import mount_terminal
+    sessions = mount_terminal(app,s)
     calls=deque()
-    async def auth(authorization: str=Header(default='')):
+    async def auth(request: Request, authorization: str=Header(default='')):
         token=s.secret('DOROTHY_API_TOKEN')
-        if not token or not hmac.compare_digest(authorization,'Bearer '+token): raise HTTPException(401,'需要有效的 Bearer Token')
+        bearer = bool(token) and hmac.compare_digest(authorization.encode(), ('Bearer '+token).encode())
+        if not bearer and not sessions.authorize_api(request):
+            raise HTTPException(401,'需要有效的 Bearer Token 或 Terminal 会话')
         current=time.monotonic()
         while calls and calls[0]<current-60: calls.popleft()
         if len(calls)>=s.system['api_requests_per_minute']: raise HTTPException(429,'查询频率超限')
@@ -60,7 +64,12 @@ def create_app(settings=None):
             from .gold.importer import can_display
             if not can_display(s,instrument_id):
                 raise HTTPException(403,'该人工导入数据没有登记私有展示许可')
-        return result(query(s,instrument_id,interval,str(start) if start else None,str(end) if end else None,limit,offset,latest,quote_type))
+        kwargs = dict(instrument=instrument_id,interval=interval,start=start,end=end,latest=latest,quote_type=quote_type)
+        rows = query(s,limit=limit,offset=offset,**kwargs)
+        more = len(rows)==limit and offset+limit <= 100000 and bool(query(s,limit=1,offset=offset+limit,**kwargs))
+        return result(rows) | dict(meta=dict(status='AVAILABLE' if rows else 'NO_DATA',count=len(rows),
+                         limit=limit,offset=offset,has_more=more,
+                         first=rows[0]['open_time_utc'] if rows else None,last=rows[-1]['open_time_utc'] if rows else None))
     @app.get('/market/ohlcv',dependencies=[Depends(auth)])
     def market(instrument_id: str='BINANCE:SPOT:BTCUSDT',interval: str='1h',start: date|None=None,end: date|None=None,limit: int=Query(100,ge=1,le=s.system['max_query_rows']),offset: int=Query(0,ge=0,le=100000),quote_type: str='trade'):
         return get_market(instrument_id,interval,start,end,limit,offset,quote_type)
@@ -95,7 +104,10 @@ def create_app(settings=None):
         start, end = ranged(start,end)
         if mode not in ('strict','estimated','historical') or (as_of and as_of.utcoffset() != timedelta(0)):
             raise HTTPException(422, '合约查询模式或 UTC 截止时间无效')
-        rows = query_versions(s,kind,start,end,as_of or datetime.now(UTC),mode)
+        try:
+            rows = query_versions(s,kind,start,end,as_of or datetime.now(UTC),mode)
+        except RuntimeError as exc:
+            raise HTTPException(422,str(exc)) from None
         return page(rows,'event_time_utc',limit,offset,source='binance_futures')
 
     @app.get('/data/futures/funding',dependencies=[Depends(auth)])
@@ -163,7 +175,9 @@ def create_app(settings=None):
             raise HTTPException(422, '因子周期无效')
         rows = [item.metadata(interval) for item in selections(load_config(s),interval)]
         return page(rows,'id',limit,offset) | dict(snapshots=[
-            dict(id=entry['id'], rows=entry['rows'],computed_at=entry['computed_at'])
+            dict(id=entry['id'], rows=entry['rows'],computed_at=entry['computed_at'],
+                 latest=entry['identity']['last_available_at'],
+                 columns=[column for item in entry['identity']['spec']['factors'] for column in item['columns']])
             for entry in sorted(manifests(s,interval),key=lambda entry: entry['computed_at'],reverse=True)[:20]])
 
     @app.get('/research/experiments',dependencies=[Depends(auth)])
@@ -184,5 +198,42 @@ def create_app(settings=None):
     def datasets(limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
         from .factors.datasets import registered
         return page(registered(s),'start',limit,offset)
+
+
+    @app.get('/research/factor-series',dependencies=[Depends(auth)])
+    def factor_series(snapshot_id: str, column: str, interval: str='1h',start: date|None=None,end: date|None=None,
+                      limit: int=Query(200,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        import polars as pl
+        from .factors.store import snapshot, SHA, TIME, AVAILABLE
+        if interval not in ('1h','1d') or not SHA.fullmatch(snapshot_id):
+            raise HTTPException(422,'因子快照参数无效')
+        start,end = ranged(start,end,365)
+        try:
+            manifest,path = snapshot(s,interval,snapshot_id)
+        except ValueError:
+            raise HTTPException(404,'因子快照缺失或无法校验') from None
+        names = {name for f in manifest['identity']['spec']['factors'] for name in f['columns']}
+        if column not in names:
+            raise HTTPException(422,'指定因子列不存在')
+        bounds = pl.col(TIME).dt.date().is_between(start,end)
+        slice_rows = (pl.scan_parquet(path).filter(bounds).select(TIME,AVAILABLE,column)
+                      .sort(TIME,descending=True).slice(offset,limit+1).collect().to_dicts())
+        return page(slice_rows,TIME,limit,0,source=manifest['identity']['spec']['source']) | dict(
+            snapshot=snapshot_id, factor_column=column, requested_offset=offset)
+
+    @app.get('/data/warehouse',dependencies=[Depends(auth)])
+    def warehouse():
+        layers = []
+        for name in ('bronze','silver','gold','metadata'):
+            root = s.storage/name
+            sizes = []
+            for path in root.rglob('*'):
+                if path.is_file() and not path.is_symlink():
+                    try:
+                        sizes.append(path.stat().st_size)
+                    except FileNotFoundError:
+                        continue
+            layers.append(dict(layer=name,files=len(sizes),bytes=sum(sizes)))
+        return result(dict(layers=layers,coverage=inventory(s),sqlite_readable=True))
 
     return app

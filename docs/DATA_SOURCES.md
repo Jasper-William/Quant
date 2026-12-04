@@ -27,3 +27,5 @@
 CoinGlass、Coinbase、Kraken、ETF、链上、经济日历与新闻只预留统一采集器边界；当前不安装付费 SDK、不申请外部账户、不订阅服务。
 
 FRED 本机连接配置 proxy_mode=direct，绕开本机既有代理的TLS连接故障；此选择只作用于该数据源，不修改系统代理。单次复核结果见 TEST_REPORT.md 的 FRED 补充验收。
+
+V2.0 增加 Binance USDⓈ-M 永续归档与 REST 独立采集，隔离验证 Vision，直连 REST 超时。黄金支持合法人工文件导入，可展示已有少量真实样本。见 [黄金引擎](GOLD_ENGINE.md) 和 [集中验收](V2.0_RELEASE_REPORT.md)。

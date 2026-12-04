@@ -3,17 +3,17 @@
 **个人金融数据基础设施与量化研究平台**
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-1.2.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+![Version](https://img.shields.io/badge/version-2.0.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V1.2 黄金数据引擎（待审） |
+| 当前工程版本 | V2.0 Terminal（已隔离验收，待审） |
 | 最近验收日期 | 2026-12-04（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT、XAU/USD、美国宏观经济数据 |
-| 当前阶段 | 基础设施核心已验收，BTC/USDT 因子引擎已完成本地验证 |
+| 当前阶段 | CORE 修复已验证，V1.2 黄金数据部分可用，V2.0 本机 Terminal 已隔离验证 |
 | 交易模式 | 研究用途，尚无模拟交易或实盘执行功能 |
 | 自动化测试 | 72 passed，1 条既有上游弃用警告 |
 
@@ -39,7 +39,7 @@ DOROTHY CORE 是运行在个人 Mac mini 上的 Local-first 金融数据基础�
 | --- | --- | --- |
 | DOROTHY CORE | 存储、调度、监控、备份、安全及内部 API | 核心已验收 |
 | DOROTHY DATA | 金融数据采集、清洗、质量管理 | BTC 与 FRED 已接入；黄金受限 |
-| DOROTHY TERMINAL | 私人金融数据及系统状态可视化 | 规划中 |
+| DOROTHY TERMINAL | 私人金融数据及系统状态可视化 | VERIFIED（隔离实例），生产待授权 |
 | DOROTHY RESEARCH | 因子分析、统计研究、跨资产研究 | BTC/USDT Factor Engine V1.0 已验证，跨资产待扩展 |
 | DOROTHY QUANT | 策略回测、风险控制、模拟交易 | 规划中 |
 | DOROTHY AGENT | AI 辅助研究、报告及自动化分析 | 远期规划 |
@@ -64,7 +64,8 @@ flowchart TD
     L[macOS launchd: 调度与服务管理] --> E
     L --> A
     A --> C[CLI / 本地查询]
-    A -. 未来 .-> T[Terminal / Research / Quant / Agent]
+    A --> T[本机只读 Terminal]
+    T -. 后续 .-> Q[Research / Quant / Agent]
 ```
 
 Mac mini 是物理计算和存储节点；现有独立域名暂不绑定，未开放公网接口。当前系统已在本地部署，不依赖 Homebrew、Docker 或 sudo。
@@ -256,7 +257,7 @@ sh infrastructure/bootstrap/install.sh
 
 ## 8. 开发路线图（建议）
 
-### V1.1 — Infrastructure Hardening：下一步
+### V1.1 – V1.2 — 基础设施强化与数据扩展
 
 目标：在扩大系统规模前，让现有 Mac mini 服务的状态、连续运行条件和数据质量可验证。
 
@@ -270,7 +271,7 @@ sh infrastructure/bootstrap/install.sh
 
 ### V2.0 — DOROTHY TERMINAL
 
-目标：将当前基础设施变成可以直观查看的私人金融终端。
+本机只读终端已在隔离数据副本验证，具备八个功能页。正式生产部署待授权。参见 [启动与访问](docs/TERMINAL.md) 和 [集中验收](docs/V2.0_RELEASE_REPORT.md)。
 
 - 系统状态、任务心跳、数据源状态及更新时间。
 - BTC 历史行情 K 线、查询和覆盖范围。
@@ -310,9 +311,9 @@ BTC/USDT 的固定版本数据集、基础因子、时间序列评价和首轮�
 
 Agent 默认只读，不自行获取交易密钥、不修改生产策略、不执行真实订单。所有研究实验及建议应具有可追踪的数据来源和审批边界。
 
-## 9. 当前开发任务：V1.1 第一个 Sprint
+## 9. 基础设施运维待办（含历史 Sprint）
 
-如果不知道从哪里开始，不需要同时启动网站、量化模型和 AI Agent。先完成下面一个闭环。
+V2.0 的源码与隔离验收已交付。生产启动更新、独立备份及整机重启需要单独授权。以下为原工程运维范围，状态以集中验收为准。
 
 | 顺序 | 任务 | 交付物 |
 | --- | --- | --- |

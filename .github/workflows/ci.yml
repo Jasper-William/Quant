@@ -28,6 +28,8 @@ jobs:
         run: |
           .venv/bin/python -m compileall -q src tests
           git diff --check HEAD^ HEAD
+          node --check src/dorothy/terminal/static/terminal.js
+          node --check src/dorothy/terminal/static/login.js
           if git ls-files | grep -E '(^|/)(storage|logs|backups|[.]venv)/|[.](parquet|sqlite3?|raw|pem|key)$|(^|/)[.]env$'; then
             exit 1
           fi
@@ -36,3 +38,23 @@ jobs:
           export DOROTHY_STORAGE="$RUNNER_TEMP/dorothy-unused"
           export DOROTHY_BACKUPS="$RUNNER_TEMP/dorothy-backups-unused"
           .venv/bin/pytest -q -ra
+      - name: Local Terminal browser smoke test
+        run: |
+          export DOROTHY_TERMINAL_TEST_HOME="$RUNNER_TEMP/terminal-fixture"
+          .venv/bin/python tests/terminal_browser_fixture.py "$DOROTHY_TERMINAL_TEST_HOME"
+          DOROTHY_HOME="$DOROTHY_TERMINAL_TEST_HOME" .venv/bin/python -m uvicorn dorothy.api:create_app --factory --host 127.0.0.1 --port 18765 --no-access-log &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:18765/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
+            node tests/terminal_browser.mjs
+          else
+            node --experimental-websocket tests/terminal_browser.mjs
+          fi
+      - name: Audit locked dependencies
+        run: uv audit --locked

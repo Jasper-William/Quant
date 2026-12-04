@@ -13,3 +13,5 @@ open/high/low/close 为 Float64 研究价格，禁止用来进行精确订单结
 宏观：series_id、observation_date、realtime_start、realtime_end、release_date、release_time_utc、value、ingested_at、raw_reference、point_in_time_precision。未知发布时刻为空；缺测 value 为 null。V1.1 分列真实发布日期、证据、估算可见时间与经版本日期约束的严格可见时间，并记录规则版本和异常标记。
 
 合约行情按独立永续主键和采集渠道入库，分别保留结算时间、采样标签或快照时间。资金费率为每次结算的小数比例，持仓量为 BTC、名义价值为 USDT。Vision OI 的时标含义待核实，保存归档文件日期。
+
+合约分开保存供应商时标、本机接收上界、估算和严格可见性、原始引用与版本。黄金人工导入包含明确美元/金衡盎司、报价方向、源时区、日历状态和本机接收上界。

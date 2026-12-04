@@ -239,14 +239,17 @@ def query_versions(settings, kind, start, end, as_of=None, mode='strict'):
     if mode != 'historical' and as_of is None:
         raise ValueError('时点查询需要 as-of')
     output = {}
+    remaining_versions = 4000
     day = start
     while day <= end:
         directory = folder(settings, kind, day)
         meta, latest = read_partition(directory)
         if meta:
-            frames = [latest] if mode == 'historical' else (
-                version_frame(directory, sha) for sha in meta.get('versions', [meta['sha256']])
-            )
+            versions = meta.get('versions', [meta['sha256']])
+            remaining_versions -= 1 if mode == 'historical' else len(versions)
+            if remaining_versions < 0:
+                raise RuntimeError('合约查询超出版本扫描预算，请缩小日期窗口')
+            frames = [latest] if mode == 'historical' else (version_frame(directory, sha) for sha in versions)
             for frame in frames:
                 for row in frame.to_dicts():
                     stamp = row['event_time_utc']

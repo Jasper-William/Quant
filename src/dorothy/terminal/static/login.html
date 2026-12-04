@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · DOROTHY TERMINAL</title>
+  <link rel="stylesheet" href="/terminal/static/terminal.css">
+  <script defer src="/terminal/static/login.js"></script>
+</head>
+<body class="login">
+  <main class="login-box">
+    <div class="brand-mark" aria-hidden="true">◆</div>
+    <h1>DOROTHY TERMINAL</h1>
+    <p>Personal Financial Intelligence Terminal</p>
+    <form id="login">
+      <label for="password">本机访问密码</label>
+      <input id="password" type="password" autocomplete="current-password" required autofocus maxlength="1024">
+      <button type="submit">进入终端</button>
+      <p id="login-result" role="status"></p>
+    </form>
+  </main>
+</body>
+</html>

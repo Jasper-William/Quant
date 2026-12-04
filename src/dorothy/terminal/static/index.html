@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>DOROTHY TERMINAL</title>
+  <link rel="stylesheet" href="/terminal/static/terminal.css">
+  <script defer src="/terminal/static/terminal.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">◆</span><span>DOROTHY<small>TERMINAL</small></span></a>
+      <nav aria-label="终端页面">
+        <a href="#overview"><span aria-hidden="true">◫</span>总览</a>
+        <a href="#bitcoin"><span aria-hidden="true">₿</span>比特币</a>
+        <a href="#gold"><span aria-hidden="true">◇</span>黄金</a>
+        <a href="#derivatives"><span aria-hidden="true">∿</span>合约研究</a>
+        <a href="#macro"><span aria-hidden="true">▤</span>宏观经济</a>
+        <a href="#research"><span aria-hidden="true">⌁</span>因子实验室</a>
+        <a href="#warehouse"><span aria-hidden="true">▥</span>数据仓库</a>
+        <a href="#system"><span aria-hidden="true">◉</span>系统监控</a>
+      </nav>
+      <div class="sidebar-foot"><span>本机只读会话</span><button id="logout" type="button">退出</button></div>
+    </aside>
+    <main id="main">
+      <header class="topbar"><div><span class="eyebrow">Personal Financial Intelligence Terminal</span><h1 id="title">系统总览</h1></div>
+        <div class="top-actions"><span id="clock"></span><button id="refresh" type="button">刷新</button></div></header>
+      <div id="toolbar" class="toolbar"></div>
+      <div id="screen" aria-live="polite"></div>
+    </main>
+  </div>
+</body>
+</html>

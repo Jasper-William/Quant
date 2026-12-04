@@ -21,7 +21,9 @@ def create_app(settings=None):
     async def auth(request: Request, authorization: str=Header(default='')):
         token=s.secret('DOROTHY_API_TOKEN')
         bearer = bool(token) and hmac.compare_digest(authorization.encode(), ('Bearer '+token).encode())
-        if not bearer and not sessions.authorize_api(request):
+        micro_write = (request.method == 'POST' and request.url.path.startswith('/micro/')
+                       and sessions.same_origin(request) and sessions.authorized(request))
+        if not bearer and not (sessions.authorize_api(request) or micro_write):
             raise HTTPException(401,'需要有效的 Bearer Token 或 Terminal 会话')
         current=time.monotonic()
         while calls and calls[0]<current-60: calls.popleft()
@@ -34,6 +36,8 @@ def create_app(settings=None):
     @app.exception_handler(Exception)
     async def unexpected_error(request, exc): return JSONResponse(status_code=500,content={'ok':False,'error':'内部错误，请检查本地日志'})
     def result(data): return {'ok':True,'data':data}
+    from .quant.micro.api import mount_micro
+    mount_micro(app, s, auth, sessions)
     @app.get('/health')
     def health(): return result({'status':'ok','version':__version__, 'api_contract':'1'})
     @app.get('/openapi.json',dependencies=[Depends(auth)])

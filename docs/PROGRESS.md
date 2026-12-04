@@ -72,3 +72,7 @@ Funding 冻结了 60 个月包和 1,826 根现货日线。严格时点无可配�
 ## V4.0 Quant
 
 已完成五个固定策略、两时段实盘外回放对账及隔离公开报价模拟。115 项本地测试通过。验收和阻塞见 [集中报告](RESEARCH_QUANT_REPORT.md)。
+
+## V4.1 Micro Quant
+
+从 V4 PR #7 的验收分支继续。共享资金与逐仓模拟、时间约束、SQLite 事件恢复、组合分配和本机 Terminal 已实现隔离工程验证。真实多资产研究数据和 Mac mini 验收见 [集中报告](MICRO_QUANT_REPORT.md) 与 [设备交接](DEVICE_HANDOFF.md)。

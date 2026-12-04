@@ -30,3 +30,7 @@ V1 无写接口、无 CORS 开放、无代理转发、无自定义 SQL；单一�
 受保护新增接口包括 `/data/futures/funding`、`/data/futures/open-interest`、`/data/macro`、`/data/macro/series`、`/data/gold`、`/research/factors`、`/research/experiments` 和 `/research/datasets`。列表提供返回时间边界、数量及分页信息。合约默认严格按时点过滤，`mode=historical` 仅供查看档案。宏观默认严格查询，`daily_estimates=true` 允许保守日频估算，`mode=archive` 查询全部存档版本。日期范围与行数沿用本机资源限制。
 
 V2.0 增加 `/data/warehouse` 与 `/research/factor-series`，并提供同源 Terminal 会话及受保护数据查询。查询日期和页长仍受原系统设置限制。参见 [Terminal](TERMINAL.md)。
+
+## Micro Quant 本机模拟接口
+
+`GET /micro/status` 返回净值、资金、持仓与会话状态。 `GET /micro/events` 支持 `session`、`limit` 与 `before`，`GET /micro/history` 返回最近会话。 `POST /micro/configure`、`POST /micro/start` 和 `POST /micro/session/{pause|resume|close|end|tick}` 要求 `X-Idempotency-Key`。 `POST /micro/preview` 接收最多两腿并返回当时风控结果。浏览器写请求须来自本机认证同源会话。本机脚本可使用项目 Bearer 认证。行情、合约规则、回放和研究由隔离 CLI 管理。

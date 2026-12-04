@@ -4,7 +4,7 @@ const screen = document.querySelector('#screen');
 const toolbar = document.querySelector('#toolbar');
 const titles = {
   overview: '系统总览', bitcoin: '比特币现货', gold: '黄金现货报价', derivatives: '永续合约研究',
-  macro: '宏观经济', research: '金融因子实验室', warehouse: '金融数据仓库', system: '系统监控',
+  macro: '宏观经济', research: '金融因子实验室', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
 };
 const asset = 'BINANCE:SPOT:BTCUSDT';
 const dayMs = 86400000;
@@ -451,7 +451,139 @@ async function system() {
   ];
 }
 
-const pages={overview,bitcoin,gold,derivatives,macro,research,warehouse,system};
+async function microCommand(path, body, key = crypto.randomUUID()) {
+  const response = await fetch(path, {
+    method: 'POST', cache: 'no-store',
+    headers: {'Content-Type': 'application/json', 'X-Idempotency-Key': key},
+    body: JSON.stringify(body),
+  });
+  const responseBody = await response.json();
+  if (!responseBody.ok) throw new Error(responseBody.error || '模拟控制失败');
+  return responseBody.data;
+}
+
+function microAction(label, path, payload, feedback, {preview = false} = {}) {
+  const result = button(label, async () => {
+    result.disabled = true;
+    feedback.textContent = '处理中…';
+    try {
+      pending ||= {key: crypto.randomUUID(), body: payload()};
+      const response = await microCommand(path, pending.body, pending.key);
+      pending = null;
+      const refusal = response.flows?.find(event => event.type === 'REJECT');
+      if (preview) {
+        const margin = response.plans?.map(plan => plan.margin).join(' / ');
+        const fees = response.plans?.map(plan => plan.fees).join(' / ');
+        feedback.textContent = response.decision === 'ALLOW'
+          ? `ALLOW · 各腿保证金 ${margin} USDT · 买卖费用预留 ${fees} USDT`
+          : `REJECT · ${response.reason}`;
+      } else if (refusal) feedback.textContent = refusal.reason;
+      else await render();
+    } catch (error) {
+      if (error instanceof TypeError) feedback.textContent = '连接中断。再次点击会重试同一请求。';
+      else {
+        pending = null;
+        feedback.textContent = error.message;
+      }
+    } finally {
+      result.disabled = false;
+    }
+  });
+  let pending = null;
+  return result;
+}
+
+async function micro() {
+  const [current, history, events] = await Promise.all([
+    api('/micro/status'), api('/micro/history'), api('/micro/events', {limit: 20}),
+  ]);
+  const data = current.data;
+  const feedback = notice('');
+  feedback.setAttribute('role', 'status');
+  if (!data.account) {
+    const fields = {budget: '200', rate: '', source: ''};
+    return [panel('配置独立模拟账户',
+      notice('使用明确标注的假设输入启动隔离模拟。汇率用于初始换算及同口径报告。'),
+      put(node('div','filters'),
+        control('初始本金 CNY（100–300）', fields.budget, 'number', value => fields.budget = value),
+        control('1 USDT 对应 CNY', fields.rate, 'number', value => fields.rate = value),
+        control('汇率来源或假设说明', fields.source, 'text', value => fields.source = value)),
+      microAction('配置模拟账户', '/micro/configure', () => ({
+        initial_cny: fields.budget, evidence: 'SYNTHETIC',
+        fx: {cny_per_usdt: fields.rate, observed_at: new Date().toISOString(), source: fields.source},
+      }), feedback), feedback)];
+  }
+  const account = data.account;
+  const session = data.session;
+  const active = session && !['ENDED','LIQUIDATED'].includes(session.status);
+  const form = {minutes: '150', mode: 'CASH_ONLY', margin: '80', loss: '5', cost: '2', trades: '10'};
+  const controls = node('div','filters');
+  if (!active) {
+    put(controls,
+      control('时长分钟（120–180）',form.minutes,'number',value => form.minutes = value),
+      control('分配模式',form.mode,'select',value => form.mode = value,
+        [['CASH_ONLY','现金'],['AUTO','自动'],['MANUAL','手动'],['SINGLE_ASSET','单资产'],
+          ['MULTI_ASSET','多资产'],['HEDGED_PORTFOLIO','对冲']]),
+      control('保证金上限 %',form.margin,'number',value => form.margin = value),
+      control('会话回撤上限 %',form.loss,'number',value => form.loss = value),
+      control('会话费用预算 %',form.cost,'number',value => form.cost = value),
+      control('订单数量上限',form.trades,'number',value => form.trades = value),
+      microAction('启动模拟会话','/micro/start',() => ({minutes: Number(form.minutes), mode: form.mode,
+        limits: {max_margin_fraction: Number(form.margin)/100, session_loss: Number(form.loss)/100,
+          max_cost: Number(form.cost)/100, max_trades: Number(form.trades)}}),feedback));
+  } else {
+    for (const [label, action] of [['暂停','pause'],['复核并恢复','resume'],['尝试平仓','close'],['结束会话','end']]) {
+      controls.append(microAction(label, '/micro/session/'+action, () => ({}), feedback));
+    }
+  }
+  const preview = {btc: '0', eth: '0', direction: 'LONG', market: 'SPOT'};
+  const positionRows = Object.entries(data.positions).map(([id,p]) => ({id,...p}));
+  const fillRows = events.data.flatMap(event => event.flows.map(flow => ({at: event.utc,...flow})))
+    .filter(item => item.type !== 'STATE').slice(0,30);
+  const rows = history.data.map(item => ({...item.performance, id: item.session.id, status: item.status}));
+  const range = data.performance && active ? node('p','muted') : null;
+  if (range) {
+    const update = () => {
+      const seconds = Math.max(0,Math.floor((Date.parse(data.performance.deadline)-Date.now())/1000));
+      range.textContent = `剩余 ${Math.floor(seconds/60)} 分钟 ${seconds%60} 秒`;
+    };
+    update();
+    const timer = setInterval(update,1000);
+    dispose.push(() => clearInterval(timer));
+  }
+  return [
+    panel('模拟账户',cards([
+      ['账户净值 USDT',account.equity,`初始汇率口径 ${data.equity_cny_at_initial_rate} CNY`],
+      ['可用 USDT',account.available,`风险储备 ${account.risk_reserve}`],
+      ['保证金 USDT',account.used_margin,`待成交预留 ${account.pending}`],
+      ['未实现盈亏 USDT',account.unrealized,`累计费用 ${account.fees}`],
+      ['总 / 净敞口 USDT',`${account.gross} / ${account.net}`,`有效杠杆 ${display(account.gross_leverage)}`],
+      ['数据与会话',data.status,`${data.evidence} · 行情 ${data.data_readiness} · Beta UNKNOWN`],
+    ])),
+    panel('会话控制',controls,...(range ? [range] : []),feedback),
+    panel('组合风险预览',
+      put(node('div','filters'),
+        control('BTC 计划名义 USDT',preview.btc,'number',value => preview.btc = value),
+        control('ETH 计划名义 USDT',preview.eth,'number',value => preview.eth = value),
+        control('市场类型',preview.market,'select',value => preview.market = value,
+          [['SPOT','现货'],['PERP','永续']]),
+        control('ETH 方向',preview.direction,'select',value => preview.direction = value,
+          [['LONG','多'],['SHORT','空']])),
+      microAction('预览组合','/micro/preview',() => ({legs: [
+        [`BINANCE:${preview.market}:BTCUSDT`,preview.btc,'LONG'],
+        [`BINANCE:${preview.market}:ETHUSDT`,preview.eth,preview.direction],
+      ].filter(([,size]) => Number(size) > 0).map(([instrument,notional,direction]) =>
+        ({instrument,notional,direction,leverage:1}))}),feedback,{preview:true})),
+    panel('持仓',table([['资产', 'id'],['方向',row => row.plan.leg.direction],['数量','quantity'],
+      ['入场价','entry'],['逐仓保证金','margin'],['设定杠杆',row => row.plan.leg.leverage]],positionRows,'空仓')),
+    panel('风险与成交记录',table([['UTC',row => utc(row.at)],['类型','type'],['资产','instrument'],
+      ['价格','price'],['成交费用','fee'],['原因','reason']],fillRows,'暂无记录')),
+    panel('历史会话',table([['会话','id'],['状态','status'],['净盈亏 USDT','net_pnl'],
+      ['最大回撤','max_drawdown'],['费用 USDT','cost'],['成交','fills']],rows,'暂无历史会话')),
+  ];
+}
+
+const pages={overview,bitcoin,gold,derivatives,macro,research,warehouse,system,micro};
 
 async function render() {
   const ticket=++run;

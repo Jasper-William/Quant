@@ -52,6 +52,8 @@ def parser():
     add_gold_parser(sub)
     from .quant.cli import add_parser as add_quant
     add_quant(sub)
+    from .quant.micro.cli import add_parser as add_micro
+    add_micro(sub)
     from .research.cli import add_parser as add_research
     add_research(sub)
     from .factors.cli import add_parser
@@ -61,10 +63,15 @@ def parser():
 def main():
     args=parser().parse_args()
     try:
-        s=Settings(load_secrets=args.command not in ("factor", "research", "quant"))
+        s=Settings(load_secrets=args.command not in ("factor", "research", "quant", "micro"))
         if args.command=='quant':
             from .quant.cli import dispatch
             output=dispatch(s,args)
+        elif args.command=='micro':
+            from .quant.micro.cli import dispatch
+            from .quant.micro.store import json_default
+            print(json.dumps(dispatch(s,args),default=json_default,ensure_ascii=False,indent=2))
+            return
         elif args.command=='research':
             from .research.cli import dispatch
             output=dispatch(s,args)

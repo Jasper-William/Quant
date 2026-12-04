@@ -21,7 +21,7 @@ const browser = process.env.DOROTHY_CHROME_BIN ||
   ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium']
     .find(path=>existsSync(path));
 assert.ok(browser,'Chromium or Chrome is required');
-const args = ['--headless=new','--no-first-run','--disable-background-networking','--disable-extensions','--disable-sync',
+const args = ['--headless=new','--no-first-run','--disable-background-networking','--no-proxy-server','--disable-extensions','--disable-sync',
   '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile];
 if (process.env.GITHUB_ACTIONS==='true' && process.platform==='linux') args.push('--no-sandbox');
 const chrome = spawn(browser,[...args,'about:blank'],{stdio:'ignore'});
@@ -40,7 +40,10 @@ async function until(fn,description,seconds=12) {
 let ws;
 try {
   const port = (await until(()=>readFile(join(profile,'DevToolsActivePort'),'utf8'),'browser debug port')).split('\n')[0];
-  const tab = (await (await fetch('http://127.0.0.1:'+port+'/json/list')).json())[0];
+  const tab = await until(async () => {
+    const targets = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+    return targets.find(target => target.type === 'page' && target.url === 'about:blank');
+  },'isolated browser tab');
   ws = new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((resolve,reject)=>{
     ws.addEventListener('open',resolve,{once:true});
@@ -77,7 +80,12 @@ try {
   ];
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await cdp('Page.navigate',{url:address});
-  await until(()=>js("location.pathname==='/terminal/login' && document.readyState==='complete' && !!document.querySelector('#password')"),'unauthenticated login');
+  try {
+    await until(()=>js("location.pathname==='/terminal/login' && document.readyState==='complete' && !!document.querySelector('#password')"),'unauthenticated login');
+  } catch (error) {
+    const page = await js("location.pathname+' · '+document.body?.innerText.slice(0,160)").catch(()=> 'unavailable');
+    throw new Error(error.message+' · '+page);
+  }
   await js(`document.querySelector('#password').value=${JSON.stringify(password)}; document.querySelector('#login').requestSubmit();`);
   try {
     await until(()=>js("location.pathname==='/terminal' && !!document.querySelector('#screen')"),'browser login');
@@ -110,6 +118,35 @@ try {
     }
     console.log('PASS',path);
   }
+  if (!useArchive) {
+    await js("location.hash='micro'");
+    await until(()=>js("document.querySelector('#screen').innerText.includes('配置独立模拟账户')"), 'isolated micro configuration');
+    await js(`(() => {
+      const labels = Array.from(document.querySelectorAll('input'));
+      for (const [name,value] of [['1 USDT 对应 CNY','4'],['汇率来源或假设说明','synthetic browser fixture']]) {
+        const field = labels.find(input => input.getAttribute('aria-label') === name);
+        field.value = value;
+        field.dispatchEvent(new Event('change'));
+      }
+      Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='配置模拟账户').click();
+    })()`);
+    await until(()=>js("document.querySelector('#screen').innerText.includes('启动模拟会话')"), 'micro account');
+    await js("Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='启动模拟会话').click()");
+    await until(()=>js("document.querySelector('#screen').innerText.includes('NO_TRADE')"), 'cash-only paper session');
+    await js("Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='暂停').click()");
+    await until(()=>js("document.querySelector('#screen').innerText.includes('PAUSED')"), 'cash-only pause');
+    await js("Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='复核并恢复').click()");
+    await until(()=>js("document.querySelector('#screen').innerText.includes('NO_TRADE')"), 'cash-only resume');
+    if (output) {
+      await mkdir(output,{recursive:true,mode:0o700});
+      const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});
+      await writeFile(join(output,'DOROTHY_TERMINAL_MICRO.png'),Buffer.from(shot.data,'base64'),{mode:0o600});
+    }
+    await js("Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='结束会话').click()");
+    await until(()=>js("document.querySelector('#screen').innerText.includes('ENDED')"), 'cash-only end');
+    console.log('PASS micro configure, start, pause, resume, end');
+  }
+
   await js("location.hash='bitcoin'");
   await until(()=>js("document.querySelector('canvas')?.width>0"),'candlestick rendering');
   const hover=await js("(()=>{const r=document.querySelector('canvas').getBoundingClientRect(); return {x:r.x+r.width*.55,y:r.y+r.height*.45};})()");

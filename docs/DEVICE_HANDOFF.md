@@ -1,0 +1,26 @@
+# DOROTHY V4.1 跨设备交接
+
+2026-12-04 北京时间。开发仓库为私有 `Jasper-William/Quant`，默认分支 `main`。V4.1 使用 `codex/v4-1-micro-quant`，目标基线为 `codex/v4-quant` 的 `f3473e5fc08b9ba3acbfe87cbe9c9d91fa002bda`。V4 PR #7 依赖 V3 PR #6，向下依赖开放的 PR #1–#5。V4 分支包含 `main` 的 `74ac0e44fe2bde820ace57c2a0b5a17edc484f9a` 并领先 16 个提交。[基线 PR](https://github.com/Jasper-William/Quant/pull/7) · [基线 CI](https://github.com/Jasper-William/Quant/actions/runs/47308887276)
+
+笔记本为 macOS arm64。以 GitHub 的 Git 对象恢复完整历史，按对象哈希核对 30 个提交、261 个文件对象、30 个根树，`git fsck --full` 通过。原项目目录含独立空 Git 工作区，新副本在其下独立开发。锁定 Python 3.12.16、uv 0.13.12。基线自动测试 115 通过。V4.1 测试及证据见 [集中验收](MICRO_QUANT_REPORT.md)。[开发分支 CI](https://github.com/Jasper-William/Quant/actions?query=branch%3Acodex%2Fv4-1-micro-quant)
+
+## 2026-12-07 在 Mac mini 接续
+
+1. 在现有副本执行 `git status --short --branch`、`git branch -vv` 和 `git fetch origin --prune`，记录本地修改及未推送提交。若使用独立验证目录，先确保目标目录不存在。
+2. 核对交接时提供的完整 SHA 与 PR 最新分支头一致，打开同 SHA 的 CI。用 `git worktree add --detach <新验证目录> <核验后的完整SHA>` 检出。原工作区只有干净且可快进时才允许按原分支适用的快进规程同步。
+3. 在验证目录运行 `uv sync --locked --python 3.12.16` 和 `.venv/bin/pytest -q -ra`。使用仓库内独立 fixture 建一个临时工作目录，供本机回环 API、Terminal 和账本验收。
+
+   ```sh
+   fixture_parent="$(mktemp -d)"
+   export DOROTHY_TERMINAL_TEST_HOME="$fixture_parent/home"
+   .venv/bin/python tests/terminal_browser_fixture.py "$DOROTHY_TERMINAL_TEST_HOME"
+   DOROTHY_HOME="$DOROTHY_TERMINAL_TEST_HOME" .venv/bin/python -m uvicorn dorothy.api:create_app --factory --host 127.0.0.1 --port 18765
+   ```
+
+   另一个终端指向同一夹具目录运行 `node tests/terminal_browser.mjs`，随后关闭本次前台进程。运行夹具前确认当前 shell 无旧的 `DOROTHY_STORAGE`、`DOROTHY_BACKUPS` 和交易或数据源凭据。使用已有的项目配置及 TLS 许可流程时仍以办公室设备状态为准。
+4. 核查现有 V4 实验、行情库、生产服务和备份。Micro 模拟 v1 单独使用 `.runtime/micro-quant/ledger.sqlite3`，生产行情及 V4 的文件账本无需 schema 迁移。已存在 Micro 账本时先保留一致性副本，在独立临时工作目录用 `dorothy micro validate` 比对事件、净值、持仓与待成交。当前迁移试验只覆盖新 schema 和合成样本。禁止用新账户替换旧余额。
+5. 初次隔离启动可使用现金会话。实时市场能力依赖已核验规则、数据许可及本机已对账的公开回放，状态见集中报告。生产服务切换、备份目标、FileVault、重启及生产数据迁移独立验收。
+
+回滚时停止本次新启动的独立 API，保留新账本和只读验证记录，继续使用原服务和原数据。若已获后续生产切换授权且遇到故障，按既有备份恢复规程从验证过的升级前快照恢复到独立目标，校验后再决定是否切换。[既有备份规程](BACKUP_RECOVERY.md)
+
+GitHub 和源码 ZIP 用于工程交接。生产行情、模拟账户状态、密钥、配置、日志、备份和独立介质均留在运行设备。

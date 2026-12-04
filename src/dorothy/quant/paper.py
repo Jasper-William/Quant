@@ -93,10 +93,12 @@ def read_manifest(settings,ident):
     return data
 
 
-def public_quote():
+def public_quote(symbol='BTCUSDT'):
+    if symbol not in ('BTCUSDT', 'ETHUSDT'):
+        raise ValueError('公开现货报价标的不受支持')
     started=monotonic()
     try:
-        response=httpx.get(PUBLIC_QUOTE,params={'symbol':'BTCUSDT'},timeout=5,trust_env=False,follow_redirects=False)
+        response=httpx.get(PUBLIC_QUOTE,params={'symbol':symbol},timeout=5,trust_env=False,follow_redirects=False)
     except httpx.HTTPError:
         raise Blocked('官方现货公开报价直连失败') from None
     received=now()
@@ -105,7 +107,7 @@ def public_quote():
     if len(response.content)>4096:
         raise ValueError('现货报价响应超过大小限制')
     raw=response.json()
-    if raw.get('symbol')!='BTCUSDT':
+    if raw.get('symbol')!=symbol:
         raise ValueError('公开现货报价标的不符')
     return dict(received_at=received,source='binance_public_spot_book_ticker',raw_sha256=digest(response.content),
                 bid=raw['bidPrice'],ask=raw['askPrice'],bid_qty=raw['bidQty'],ask_qty=raw['askQty'])

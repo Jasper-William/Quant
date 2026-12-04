@@ -26,7 +26,7 @@ def bronze(s, source, content, reference):
 
 def write_candles(s, rows):
     if not rows: return 0
-    validated = [Candle.model_validate(r).model_dump() for r in rows]
+    validated = [Candle.model_validate(r).model_dump(exclude_unset=True) for r in rows]
     frame = pl.DataFrame(validated).with_columns(pl.col('volume').cast(pl.Float64))
     # Prevent conflicting duplicates in one response from silently winning.
     if frame.unique(subset=KEY).height != frame.height:
@@ -48,7 +48,7 @@ def write_candles(s, rows):
             if prior is None:
                 raise ValueError('发现无索引历史行情，保留原文件等待核查')
             intact = digest(path.read_bytes()) == prior['sha256']
-            if intact: part = pl.concat([pl.read_parquet(path), part], how='vertical_relaxed').unique(subset=KEY, keep='last')
+            if intact: part = pl.concat([pl.read_parquet(path), part], how='diagonal_relaxed').unique(subset=KEY, keep='last')
         part = part.sort(KEY)
         temp = path.with_suffix('.' + secrets.token_hex(6) + '.tmp')
         part.write_parquet(temp, compression='zstd')
@@ -141,7 +141,7 @@ def query(s, instrument='BINANCE:SPOT:BTCUSDT', interval='1h', start=None, end=N
         con.execute('SET allowed_paths = ?', [paths])
         con.execute('SET enable_external_access = false')
         con.execute('SET lock_configuration = true')
-        con.from_parquet(paths).create_view('candles')
+        con.from_parquet(paths,union_by_name=True).create_view('candles')
         result = con.execute('SELECT * FROM candles WHERE instrument_id=? AND interval=? AND quote_type=? AND (? IS NULL OR CAST(open_time_utc AS DATE)>=CAST(? AS DATE)) AND (? IS NULL OR CAST(open_time_utc AS DATE)<=CAST(? AS DATE)) ORDER BY open_time_utc ' + ('DESC' if latest else 'ASC') + ' LIMIT ? OFFSET ?', [instrument, interval, quote_type, start, start, end, end, limit, offset])
         columns = [x[0] for x in result.description]
         return [dict(zip(columns, row)) for row in result.fetchall()]
@@ -180,7 +180,7 @@ def audit(s):
             day+=timedelta(days=1)
     tracked = {p['path'] for p in parts}
     for path in (s.storage / 'silver').rglob('*.parquet'):
-        if path.relative_to(s.storage).parts[1] in ('fred', 'binance_futures'): continue
+        if path.relative_to(s.storage).parts[1] in ('fred', 'binance_futures', 'gold_manual_versions'): continue
         if str(path.relative_to(s.storage)) not in tracked: issues.append(dict(path=str(path), error='orphan_partition'))
     for metrics in completeness.values(): metrics['estimated_missing_rate']=max(0,1-metrics['observed_bars']/metrics['expected_bars']) if metrics['expected_bars'] else None
     pending = [item['key'].removeprefix('partition_write:') for item in recovery_status(s)]

@@ -10,7 +10,7 @@ def parser():
     p.add_argument('--version', action='version', version=__version__)
     sub=p.add_subparsers(dest='command',required=True)
     sub.add_parser('scheduler-task').add_argument('task')
-    for name,help_ in [('init','初始化本地目录与随机密钥'),('status','查看资源、任务及数据状态'),('doctor','检测资源及配置'),('start','加载用户级 LaunchAgent（登录后运行）'),('stop','卸载本项目后台服务'),('restart','重启本项目后台服务'),('serve','前台启动本地 API'),('scheduler','前台运行调度器'),('logs','查看最近日志'),('report','生成系统报告'),('gold','计算基础波动率示例'),('launchd','生成用户级服务配置，不安装')]:
+    for name,help_ in [('init','初始化本地目录与随机密钥'),('status','查看资源、任务及数据状态'),('doctor','检测资源及配置'),('start','加载用户级 LaunchAgent（登录后运行）'),('stop','卸载本项目后台服务'),('restart','重启本项目后台服务'),('serve','前台启动本地 API'),('scheduler','前台运行调度器'),('logs','查看最近日志'),('report','生成系统报告'),('launchd','生成用户级服务配置，不安装')]:
         sub.add_parser(name,help=help_)
     data=sub.add_parser('data',help='数据源、采集和质量检查').add_subparsers(dest='action',required=True)
     for name in ('sources','validate','coverage','recover'): data.add_parser(name,help={'sources':'列出数据源和权限','validate':'检查校验值、重复及缺口','coverage':'查看已入库覆盖范围','recover':'恢复有写入日志的分区'}[name])
@@ -48,6 +48,8 @@ def parser():
     validation.add_argument('--end',type=date.fromisoformat)
     validation.add_argument('--kind',choices=('funding','oi_archive','oi_history','oi_snapshot'))
     futures.add_parser('discover',help='发现 Binance Vision 官方归档覆盖')
+    from .gold.cli import add_gold_parser
+    add_gold_parser(sub)
     from .factors.cli import add_parser
     add_parser(sub)
     return p
@@ -132,8 +134,8 @@ def main():
                 from .scheduler import run
                 run(s); return
             elif args.command=='gold':
-                from .storage import gold_example
-                output=gold_example(s)
+                from .gold.cli import run_gold
+                output=run_gold(s,args)
             elif args.command=='logs':
                 p=s.home/'logs/core.log'; output=p.read_text()[-12000:] if p.exists() else '尚无日志'
         print(json.dumps(output,ensure_ascii=False,indent=2,default=str))

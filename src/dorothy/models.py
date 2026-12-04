@@ -13,7 +13,7 @@ class Candle(BaseModel):
     symbol: str
     asset_class: str
     market: str
-    source: Literal['binance', 'dukascopy']
+    source: Literal['binance', 'dukascopy', 'gold_manual']
     interval: Literal['1m', '1h', '1d']
     open_time_utc: datetime
     close_time_utc: datetime
@@ -24,19 +24,35 @@ class Candle(BaseModel):
     volume: float | None
     volume_type: str
     quote_currency: str
-    quote_type: Literal['trade', 'bid', 'ask']
+    quote_type: Literal['trade', 'bid', 'ask', 'mid']
     ingested_at: datetime
     data_version: str = '1.0.0'
     quality_status: str = 'validated'
     raw_reference: str
+    available_at_utc: datetime | None = None
+    price_unit: str | None = None
+    price_scale: float | None = None
+    provider: str | None = None
+    source_timezone: str | None = None
+    calendar_status: str | None = None
     @model_validator(mode='after')
     def check(self):
         for dt in (self.open_time_utc, self.close_time_utc, self.ingested_at):
             if dt.tzinfo is None or dt.utcoffset().total_seconds() != 0:
                 raise ValueError('时间必须为 UTC')
-        if self.open_time_utc.timestamp()%SECONDS[self.interval] != 0:
+        if self.source != 'gold_manual' and self.open_time_utc.timestamp()%SECONDS[self.interval] != 0:
             raise ValueError('K线开盘时间未对齐周期')
-        if abs((self.close_time_utc-self.open_time_utc).total_seconds()-SECONDS[self.interval]) > 0.001:
+        delta = abs((self.close_time_utc-self.open_time_utc).total_seconds()-SECONDS[self.interval])
+        if self.source == 'gold_manual':
+            if (not self.instrument_id.startswith('MANUAL:') or self.quote_currency != 'USD'
+                    or self.price_unit != 'USD/troy_ounce' or not self.price_scale or self.price_scale <= 0
+                    or self.available_at_utc is None or self.available_at_utc.utcoffset() != self.open_time_utc.utcoffset()
+                    or self.available_at_utc <= self.close_time_utc):
+                raise ValueError('黄金价格规格或可见时间异常')
+            tolerance = 3600.001 if self.interval == '1d' else 0.001
+        else:
+            tolerance = 0.001
+        if delta > tolerance:
             raise ValueError('K线时间跨度异常')
         if self.close_time_utc <= self.open_time_utc:
             raise ValueError('收盘时间必须晚于开盘时间')

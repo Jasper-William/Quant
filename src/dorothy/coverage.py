@@ -18,6 +18,7 @@ def sources(s):
              blocked_reason='REST 连接能力尚未经当前部署确认'),
         dict(source='fred', enabled=bool(s.secret('FRED_API_KEY')), license='varies_by_series',
              automatic=bool(s.secret('FRED_API_KEY')), status='IMPLEMENTED'),
+        dict(source='gold_manual', enabled=True, license='operator_attested', automatic=False, status='IMPLEMENTED'),
         dict(source='dukascopy', enabled=bool(s.config['dukascopy'].get('automation_authorized')),
              license='local_sample_only', automatic=bool(s.config['dukascopy'].get('automation_authorized')),
              status='PARTIAL' if s.config['dukascopy'].get('automation_authorized') else 'BLOCKED',

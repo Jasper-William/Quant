@@ -56,6 +56,10 @@ def create_app(settings=None):
     def get_market(instrument_id, interval, start, end, limit, offset, quote_type, latest=False):
         if interval not in ('1m','1h','1d') or quote_type not in ('trade','bid','ask'): raise HTTPException(422,'周期或报价类型无效')
         if start and end and (start>end or (end-start).days>s.system['max_query_days']): raise HTTPException(422,'时间范围无效或过大')
+        if instrument_id.startswith('MANUAL:'):
+            from .gold.importer import can_display
+            if not can_display(s,instrument_id):
+                raise HTTPException(403,'该人工导入数据没有登记私有展示许可')
         return result(query(s,instrument_id,interval,str(start) if start else None,str(end) if end else None,limit,offset,latest,quote_type))
     @app.get('/market/ohlcv',dependencies=[Depends(auth)])
     def market(instrument_id: str='BINANCE:SPOT:BTCUSDT',interval: str='1h',start: date|None=None,end: date|None=None,limit: int=Query(100,ge=1,le=s.system['max_query_rows']),offset: int=Query(0,ge=0,le=100000),quote_type: str='trade'):
@@ -130,18 +134,26 @@ def create_app(settings=None):
         return page(values,'observation_date',limit,offset,source='fred')
 
     @app.get('/data/gold',dependencies=[Depends(auth)])
-    def gold(interval: str='1h',quote_type: str='bid',start: date|None=None,end: date|None=None,
+    def gold(instrument: str='DUKASCOPY:XAUUSD',interval: str='1h',quote_type: str='bid',start: date|None=None,end: date|None=None,
              limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
-        if quote_type not in ('bid','ask') or interval not in ('1m','1h','1d'):
+        from .gold.importer import LEGACY, can_display
+        if quote_type not in ('bid','ask','mid','trade') or interval not in ('1m','1h','1d'):
             raise HTTPException(422, '黄金报价类型或周期无效')
         if start or end:
             start,end = ranged(start,end,365)
-        rows = query(s,'DUKASCOPY:XAUUSD',interval,start,end,limit,offset,True,quote_type)
+        if not can_display(s,instrument):
+            raise HTTPException(403,'该黄金标的没有登记私有展示许可')
+        rows = query(s,instrument,interval,start,end,limit,offset,True,quote_type)
+        more = len(rows)==limit and offset+limit <= 100000 and bool(
+            query(s,instrument,interval,start,end,1,offset+limit,True,quote_type))
         return result(rows) | dict(meta=dict(status='HISTORICAL_SAMPLE' if rows else 'NO_DATA',
-                            collection=listed_sources(s)[-1]['status'], source='dukascopy',
+                            collection=('COLLECTION_BLOCKED' if instrument==LEGACY and
+                                        not s.config['dukascopy']['automation_authorized'] else 'MANUAL_ONLY'
+                                        if instrument!=LEGACY else 'IMPLEMENTED'),
+                            source='dukascopy' if instrument==LEGACY else 'gold_manual',
                             first=rows[0]['open_time_utc'] if rows else None,
                             last=rows[-1]['open_time_utc'] if rows else None,
-                            count=len(rows), limit=limit, offset=offset, has_more=len(rows)==limit))
+                            count=len(rows), limit=limit, offset=offset, has_more=more))
 
     @app.get('/research/factors',dependencies=[Depends(auth)])
     def factors(interval: str='1d',limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):

@@ -75,7 +75,7 @@ def load_silver(s, interval, start, end, as_of):
             frames.append(eligible)
     if not frames:
         raise ValueError(f'{interval} 缺少可用的已收盘 Silver 行情')
-    return pl.concat(frames).sort(TIME), inputs
+    return pl.concat(frames,how='diagonal_relaxed').sort(TIME), inputs
 
 
 def segment_starts(bars, interval):

@@ -3,13 +3,13 @@
 **个人金融数据基础设施与量化研究平台**
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-1.1.1-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+![Version](https://img.shields.io/badge/version-1.2.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V1.1.1 数据正确性与工程补丁（待审） |
+| 当前工程版本 | V1.2 黄金数据引擎（待审） |
 | 最近验收日期 | 2026-12-04（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT、XAU/USD、美国宏观经济数据 |
@@ -195,6 +195,10 @@ Factor Engine V1.0 支持日线和小时线的 18 个基础因子。首轮固定
 ```
 
 合约历史补录走 Binance Vision，REST 增量验收仍受 Mac mini 直连超时阻塞。合约定时采集默认关闭。FRED 默认只提供可核实版本时刻的观测；日频估算需显式启用。工程状态、测试证据和授权事项见 [V1.1 集中验收报告](docs/V1.1_HARDENING_REPORT.md)。
+
+### 黄金人工导入
+
+黄金引擎支持受许可的 CSV、JSON 和 Parquet 文件导入及 UTC 会话校验。现有 XAU/USD 单日 Bid/Ask 样本可本机查询。参见 [黄金引擎指南](docs/GOLD_ENGINE.md)。
 
 ### 本地 API
 

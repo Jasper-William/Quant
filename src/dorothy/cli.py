@@ -27,12 +27,21 @@ def parser():
     prune.add_argument('--confirm-delete',action='store_true',help='确认永久删除列出的旧备份，默认仅预览')
     v=b.add_parser('verify',help='校验备份文件与 SQLite'); v.add_argument('path')
     r=b.add_parser('restore',help='恢复到全新目录，拒绝覆盖'); r.add_argument('path'); r.add_argument('target')
+    from .factors.cli import add_parser
+    add_parser(sub)
     return p
 
 def main():
-    args=parser().parse_args(); s=Settings()
+    args=parser().parse_args()
+    s=Settings(load_secrets=args.command != "factor")
     try:
-        if args.command=='init': s.init(); output={'status':'INITIALIZED','home':str(s.home)}
+        if args.command=='factor':
+            from .factors.cli import run
+            output=run(s,args)
+            if isinstance(output,str):
+                print(output,end='')
+                return
+        elif args.command=='init': s.init(); output={'status':'INITIALIZED','home':str(s.home)}
         else:
             if not (s.storage/'metadata/core.sqlite').exists(): raise RuntimeError('请先执行 dorothy init')
             setup_logs(s)

@@ -13,9 +13,9 @@ Personal Financial Data Infrastructure & Quantitative Research Platform
 | 最近验收日期 | 2026-12-03（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT、XAU/USD、美国宏观经济数据 |
-| 当前阶段 | 基础设施核心验收通过，部分数据与运维条件待完善 |
+| 当前阶段 | 基础设施核心已验收，BTC/USDT 因子引擎已完成本地验证 |
 | 交易模式 | 研究用途，尚无模拟交易或实盘执行功能 |
-| 自动化测试 | 33 passed，1 条上游弃用警告 |
+| 自动化测试 | 45 passed，1 条既有上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 
@@ -40,7 +40,7 @@ DOROTHY CORE 是运行在个人 Mac mini 上的 Local-first 金融数据基础�
 | DOROTHY CORE | 存储、调度、监控、备份、安全及内部 API | 核心已验收 |
 | DOROTHY DATA | 金融数据采集、清洗、质量管理 | BTC 与 FRED 已接入；黄金受限 |
 | DOROTHY TERMINAL | 私人金融数据及系统状态可视化 | 规划中 |
-| DOROTHY RESEARCH | 因子分析、统计研究、跨资产研究 | 规划中 |
+| DOROTHY RESEARCH | 因子分析、统计研究、跨资产研究 | BTC/USDT Factor Engine V1.0 已验证，跨资产待扩展 |
 | DOROTHY QUANT | 策略回测、风险控制、模拟交易 | 规划中 |
 | DOROTHY AGENT | AI 辅助研究、报告及自动化分析 | 远期规划 |
 
@@ -85,7 +85,7 @@ Mac mini 是物理计算和存储节点；现有独立域名暂不绑定，未�
 
 - **Bronze**：保留原始文件、数据来源与校验值，支持追溯。
 - **Silver**：标准化 UTC 行情及宏观数据，保留来源、版本及质量信息。
-- **Gold**：存放可复算的研究示例；完整因子库和策略结果体系尚待开发。
+- **Gold**：存放可复算研究示例、版本化因子快照和时间序列评价记录。
 - **Metadata**：SQLite 保存任务状态及资产记录。
 
 ## 4. 已有金融数据资产
@@ -137,9 +137,9 @@ DOROTHY-CORE/
 ├── storage/
 │   ├── bronze/           # 原始数据
 │   ├── silver/           # 标准化数据
-│   ├── gold/             # 研究数据示例
+│   ├── gold/             # 因子快照与研究记录
 │   └── metadata/         # SQLite 元数据与任务状态
-├── engines/              # 未来引擎模块边界
+├── engines/              # 引擎模块边界
 ├── services/             # 未来服务模块边界
 ├── applications/         # 未来应用模块边界
 ├── scripts/dorothy       # 命令行入口
@@ -172,6 +172,18 @@ DOROTHY-CORE/
 ```
 
 `start` 加载本项目用户级 LaunchAgent，`stop` 仅停止本项目的两个服务。可用 `./scripts/dorothy serve` 前台启动 API，`./scripts/dorothy scheduler` 前台运行调度器；避免与已运行的同类服务重复启动。所有命令支持 `--help`。
+
+### BTC/USDT 因子研究
+
+```sh
+./scripts/dorothy factor list
+./scripts/dorothy factor calculate --interval 1d
+./scripts/dorothy factor validate --interval 1d
+./scripts/dorothy factor evaluate --interval 1d
+./scripts/dorothy factor report
+```
+
+Factor Engine V1.0 支持日线和小时线的 18 个基础因子。首轮固定动量研究覆盖 1,826 根日线及 43,823 根小时线，共 24 个组合。操作和复现参见[引擎指南](docs/FACTOR_ENGINE.md)、[因子字典](docs/FACTOR_DICTIONARY.md)、[研究报告](docs/FACTOR_RESEARCH_REPORT.md)和[测试报告](docs/FACTOR_TEST_REPORT.md)。
 
 ### 本地 API
 
@@ -255,7 +267,7 @@ sh infrastructure/bootstrap/install.sh
 
 ### V3.0 — DOROTHY RESEARCH
 
-目标：从收集数据迈向提出和验证金融研究假设。
+BTC/USDT 的固定版本数据集、基础因子、时间序列评价和首轮动量实验已交付 Factor Engine V1.0。跨资产研究按数据许可和可见时间要求继续推进。
 
 - 从 BTC 日线或小时线构建第一份固定版本研究数据集。
 - 实现收益率、滚动均值、动量、波动率等基础因子。

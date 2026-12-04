@@ -1,0 +1,19 @@
+# Named overrides or additional instances can be placed under [factors.<name>].
+# Example: [factors.rsi_7], followed by id = "rsi" and window = 7.
+
+[evaluation]
+horizons = [1, 5, 10, 20]
+train_fraction = 0.60
+validation_fraction = 0.20
+quantiles = 5
+min_pairs = 30
+alpha = 0.05
+hac_min_lag = 20
+rolling_1d = 90
+rolling_1h = 720
+
+[momentum_study]
+start = 2021-12-03
+end = 2026-12-02
+windows_1d = [5, 10, 20]
+windows_1h = [6, 24, 72]

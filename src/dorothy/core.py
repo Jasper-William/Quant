@@ -22,7 +22,7 @@ def digest(data: bytes):
     return hashlib.sha256(data).hexdigest()
 
 class Settings:
-    def __init__(self, home=None):
+    def __init__(self, home=None, *, load_secrets=True):
         self.home = Path(home or os.environ.get('DOROTHY_HOME', Path(__file__).resolve().parents[2])).resolve()
         self.config = {}
         for name in ('system', 'storage', 'data_sources', 'scheduler'):
@@ -33,7 +33,7 @@ class Settings:
         self.backups = self.path(os.environ.get('DOROTHY_BACKUPS', self.config['storage']['backup_root']))
         self.secrets = {}
         envfile = self.home / '.env'
-        if envfile.exists():
+        if load_secrets and envfile.exists():
             for line in envfile.read_text().splitlines():
                 if '=' in line and not line.lstrip().startswith('#'):
                     k, v = line.split('=', 1)

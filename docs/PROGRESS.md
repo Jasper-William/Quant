@@ -40,3 +40,9 @@ Phase 5：launchd API 的真实HTTP测试完成：health=200、未认证行情=4
 用户完成本机认证并明确授权保留双方历史的合并。已fetch远程main，确认远程4个提交、本地9个提交、无共同祖先；使用普通双父merge连接两条历史，未改写原提交。README的add/add冲突合并保留远程规划及本地操作和安全说明。
 
 本次为版本管理任务，不开发业务功能、不改运行配置、不停止服务。主工作区docs/GITHUB_SYNC_REPORT.md和docs/TEST_REPORT.md的已有删除不纳入合并提交，继续保留用户状态。此前BLOCKED记录为历史情况；本次详细审计与测试结果见GITHUB_INTEGRATION_RECOVERY.md。最终远程一致性在推送后核对，交付以实际远程main SHA为准。
+
+## 2026-12-04 Factor Engine V1.0
+
+开发分支为 `codex/factor-engine-v1`，基于 `74ac0e4`。增加 18 个因子、可配置注册表、Gold 版本快照和 6 个 CLI 子命令。两种频率均完成真实数据完整重算，小时线保留原始缺口。BTC/USDT 动量实验记录全部 24 个组合，6 小时动量与未来 1 小时收益的样本外 Rank IC 为 −0.0461，Holm 校正 p 为 0.000721。分组结果尚不足以支持可交易收益。
+
+全套测试 45 项通过，包括原有 33 项，保留 1 条既有弃用警告。真实运行仅发布本机 Gold 结果，PR 候选文件限于代码、无密钥配置、测试和文档。见[研究报告](FACTOR_RESEARCH_REPORT.md)及[测试报告](FACTOR_TEST_REPORT.md)。

@@ -216,3 +216,27 @@ def authorize(account, quotes, plans, limits, session_equity, session_cost):
         raise Rejected('SESSION_COST_BUDGET')
     if sum((plan.reserved for plan in plans), ZERO) > current['available']:
         raise Rejected('INSUFFICIENT_SHARED_FUNDS')
+
+
+def projected_costs(plan, quote, principal):
+    """Keep cost assumptions distinct from posted maker and taker fees."""
+    rule = plan.rule
+    quantity = plan.quantity * rule.multiplier
+    entry = executable_price(rule, quote, plan.leg.direction.execution())
+    exit_ = executable_price(rule, quote, plan.leg.direction.execution(closing=True))
+    base_fee = quantity * (entry + exit_) * rule.taker
+    execution = quantity * (abs(entry - quote.mid) + abs(exit_ - quote.mid))
+    baseline = base_fee + execution
+    return {label: {'fees': base_fee*scale, 'spread_and_slippage': execution*scale,
+                    'round_trip': baseline*scale, 'share_initial_equity': baseline*scale/principal,
+                    'breakeven_move': baseline*scale/plan.notional,
+                    'evidence': 'SCENARIO_ASSUMPTION'} for label, scale in (
+                        ('LOW', Decimal('0.5')), ('BASE', ONE), ('HIGH', Decimal('2')))}
+
+
+def position_status(position, quote):
+    price = mark(position.plan.rule, quote) if quote else None
+    marked = price if price is not None else position.entry
+    return {'price': marked, 'mark_status': 'AVAILABLE' if price is not None else 'UNAVAILABLE',
+            'notional': position.signed(marked), 'unrealized': position.pnl(marked),
+            'maintenance': maintenance(position, marked) if position.plan.rule.perpetual and price is not None else None}

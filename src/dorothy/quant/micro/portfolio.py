@@ -36,10 +36,28 @@ class Signal(Model):
         return self
 
 
+class ReturnObservation(Model):
+    instrument: InstrumentId
+    timestamp: datetime
+    available_at: datetime
+    value: float = Field(gt=-1, le=10)
+
+    _utc = field_validator('timestamp', 'available_at')(utc)
+
+
+class Calibration(Model):
+    observations: tuple[ReturnObservation, ...] = Field(min_length=120, max_length=400)
+    interval_minutes: Literal[5, 15, 60, 240, 1440]
+    window: int = Field(ge=60, le=200)
+    min_samples: int = Field(ge=60, le=200)
+    protocol: Identifier
+
+
 class Allocation(Model):
-    method: Literal['CASH', 'EQUAL', 'FIXED', 'INVERSE_VOL', 'RISK_BUDGET', 'DOLLAR_NEUTRAL'] = 'EQUAL'
+    method: Literal['CASH', 'EQUAL', 'FIXED', 'INVERSE_VOL', 'RISK_BUDGET', 'DOLLAR_NEUTRAL', 'BETA_NEUTRAL'] = 'EQUAL'
     gross_fraction: Fraction = Decimal('0.25')
     signals: tuple[Signal, ...] = Field(max_length=4)
+    calibration: Calibration | None = None
 
 
 def allocate(engine, request: Allocation):
@@ -76,7 +94,7 @@ def allocate(engine, request: Allocation):
     possible.sort(key=lambda signal: (-(signal.expected_move or ZERO), signal.instrument))
     if session.config.mode == 'SINGLE_ASSET':
         sizes = (1,)
-    elif session.config.mode == 'HEDGED_PORTFOLIO' or request.method == 'DOLLAR_NEUTRAL':
+    elif session.config.mode == 'HEDGED_PORTFOLIO' or request.method in {'DOLLAR_NEUTRAL', 'BETA_NEUTRAL'}:
         sizes = (2,)
     else:
         sizes = (2, 1)
@@ -86,15 +104,30 @@ def allocate(engine, request: Allocation):
     for size in sizes:
         for group in combinations(possible, size):
             instruments = [signal.instrument for signal in group]
-            if request.method == 'DOLLAR_NEUTRAL' and group[0].direction == group[1].direction:
+            hedge = request.method in {'DOLLAR_NEUTRAL', 'BETA_NEUTRAL'}
+            if hedge and group[0].direction == group[1].direction:
                 skipped.append({'instruments': instruments, 'reason': 'OPPOSING_HEDGE_LEGS_REQUIRED'})
                 continue
+            beta = None
             weights = []
             for signal in group:
                 weight = signal.weight if request.method in {'FIXED', 'RISK_BUDGET'} else ONE
                 if request.method in {'INVERSE_VOL', 'RISK_BUDGET'}:
                     weight /= signal.volatility
                 weights.append(weight)
+            if request.method == 'BETA_NEUTRAL':
+                calibration = request.calibration
+                if calibration is not None and calibration.min_samples <= calibration.window:
+                    interval = timedelta(minutes=calibration.interval_minutes)
+                    # Every point used at the decision must belong to the pre-session calibration.
+                    points = [item for item in calibration.observations if item.available_at <= session.started_at]
+                    stats = relationships(points, tuple(instruments), as_of=session.started_at, interval=interval,
+                                          window=calibration.window, min_samples=calibration.min_samples)
+                    beta = stats.get('beta_first_vs_second')
+                if beta is None or not 0.1 <= beta <= 10:
+                    skipped.append({'instruments': instruments, 'reason': 'BETA_CALIBRATION_UNAVAILABLE'})
+                    continue
+                weights = [ONE, amount(beta)]
             legs = [Leg(instrument=signal.instrument, direction=Side(signal.direction),
                         notional=(gross * weight / sum(weights)).quantize(Decimal("0.000000000001"))) for signal, weight in zip(group, weights)]
             try:
@@ -105,23 +138,21 @@ def allocate(engine, request: Allocation):
                     raise Rejected('EXPECTED_EDGE_BELOW_COST')
                 if request.method == 'DOLLAR_NEUTRAL' and abs(plans[0].notional - plans[1].notional) > gross * Decimal('0.02'):
                     raise Rejected('NOTIONAL_IMBALANCE_AFTER_ROUNDING')
+                beta_exposure = None
+                if beta is not None:
+                    beta_exposure = plans[0].notional * plans[0].leg.direction.sign * amount(beta) + (
+                        plans[1].notional * plans[1].leg.direction.sign
+                    )
+                    if abs(beta_exposure) > gross * Decimal('0.02'):
+                        raise Rejected('BETA_IMBALANCE_AFTER_ROUNDING')
             except Rejected as error:
                 skipped.append({'instruments': instruments, 'reason': str(error)})
                 continue
             return {'decision': 'ALLOW', 'reason': request.method, 'legs': legs, 'plans': plans,
-                    'rejections': skipped,
+                    'rejections': skipped, 'beta_adjusted_exposure': beta_exposure,
                     'cash_after_reservation': engine.account.metrics(engine.state.quotes)['available']
                     - sum((plan.reserved for plan in plans), ZERO)}
     return {'decision': 'NO_TRADE', 'reason': 'NO_FEASIBLE_PORTFOLIO', 'rejections': skipped, 'legs': []}
-
-
-class ReturnObservation(Model):
-    instrument: InstrumentId
-    timestamp: datetime
-    available_at: datetime
-    value: float = Field(gt=-1, le=10)
-
-    _utc = field_validator('timestamp', 'available_at')(utc)
 
 
 def _rank(values):

@@ -220,3 +220,10 @@ class Funding(Model):
     source: Evidence
 
     _utc = field_validator('settled_at', 'available_at')(utc)
+
+
+class Rebalance(Model):
+    targets: dict[InstrumentId, Annotated[Decimal, Field(ge=0, le=10**12, decimal_places=12)]]
+    improvement: Positive
+    evidence: Evidence
+    validated: bool = False

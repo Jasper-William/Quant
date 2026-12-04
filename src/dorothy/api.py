@@ -21,9 +21,7 @@ def create_app(settings=None):
     async def auth(request: Request, authorization: str=Header(default='')):
         token=s.secret('DOROTHY_API_TOKEN')
         bearer = bool(token) and hmac.compare_digest(authorization.encode(), ('Bearer '+token).encode())
-        micro_write = (request.method == 'POST' and request.url.path.startswith('/micro/')
-                       and sessions.same_origin(request) and sessions.authorized(request))
-        if not bearer and not (sessions.authorize_api(request) or micro_write):
+        if not bearer and not sessions.authorize_api(request):
             raise HTTPException(401,'需要有效的 Bearer Token 或 Terminal 会话')
         current=time.monotonic()
         while calls and calls[0]<current-60: calls.popleft()

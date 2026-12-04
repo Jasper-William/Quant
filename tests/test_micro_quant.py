@@ -312,3 +312,185 @@ def test_schema_and_projection_corruption_detected(ledger):
         db.execute('UPDATE events SET flows=? WHERE seq=1', ('[]',))
     with pytest.raises(ValueError, match='projection mismatch'):
         ledger.validate()
+
+
+def test_rebalance_reduces_after_delay_and_respects_budget(ledger):
+    setup(ledger, limits={'rebalance_min_notional': '5', 'rebalance_weight_delta': '0.01'})
+    command(ledger, 'buy', 'reserve', 2, {'legs': [leg()]})
+    command(ledger, 'fill', 'quote', 3, quote(second=3))
+    offer = {'targets': {BTC:'10'}, 'improvement':'0.001', 'evidence':'fixture stress comparison'}
+    assert reason(command(ledger, 'thin', 'rebalance', 4, offer)) == 'REBALANCE_COST_EXCEEDS_BENEFIT_OR_BUDGET'
+    state, flows, _ = command(ledger, 'rebalance', 'rebalance', 5, offer | {'improvement':'1'})
+    assert flows[-1]['action'] == 'REDUCE_POSITION'
+    assert state.account.positions[BTC].quantity == D('0.20')
+    state, _, _ = command(ledger, 'same', 'quote', 5, quote(second=5))
+    assert state.account.positions[BTC].quantity == D('0.20')
+    state, _, _ = command(ledger, 'reduce', 'quote', 6, quote(second=6))
+    assert state.account.positions[BTC].quantity == D('0.10')
+    assert not state.session.reductions
+    assert reason(command(ledger, 'too-soon', 'rebalance', 7, offer)) == 'REBALANCE_FREQUENCY_LIMIT'
+    assert ledger.validate()['status'] == 'PASS'
+
+
+def test_schema_v1_migration_does_not_change_cash_or_original_flows(ledger):
+    from dorothy.quant.micro.store import canonical
+    setup(ledger)
+    command(ledger, 'entry', 'reserve', 2, {'legs': [leg()]})
+    command(ledger, 'entry-quote', 'quote', 3, quote(second=3))
+    original = ledger.read()
+    with ledger.connect(write=True) as db:
+        before = list(db.execute('SELECT seq,flows,projection FROM events ORDER BY seq'))
+        for row in before:
+            value = json.loads(row['projection'])
+            if value['session']:
+                for key in ('opening_realized', 'opening_slippage', 'opening_liquidation_loss',
+                            'reductions', 'reduce_after'):
+                    value['session'].pop(key)
+            db.execute('UPDATE events SET projection=? WHERE seq=?', (canonical(value), row['seq']))
+        db.execute('PRAGMA user_version=1')
+    bytes_before = ledger.path.read_bytes()
+    assert ledger.migrate()['status'] == 'DRY_RUN_PASS'
+    assert ledger.path.read_bytes() == bytes_before
+    assert ledger.migrate(apply=True)['status'] == 'MIGRATED'
+    assert ledger.read() == original
+    with ledger.connect() as db:
+        assert [row[0] for row in db.execute('SELECT flows FROM events ORDER BY seq')] == [row['flows'] for row in before]
+    assert ledger.validate()['ledger_schema'] == 2
+
+
+def test_cost_scenarios_and_equity_series(ledger):
+    from dorothy.quant.micro.book import projected_costs
+    setup(ledger)
+    product = Instrument.model_validate(instrument())
+    data = Quote.model_validate(quote(second=1, bid='99.9', ask='100'))
+    plan = estimate(Leg.model_validate(leg()), product, data, Limits())
+    scenario = projected_costs(plan, data, D(50))
+    assert scenario['BASE']['round_trip'] == D('0.05998')
+    assert scenario['LOW']['round_trip']*4 == scenario['HIGH']['round_trip']
+    command(ledger, 'buy', 'reserve', 2, {'legs': [leg()]})
+    command(ledger, 'fill', 'quote', 3, quote(second=3))
+    points = ledger.timeline('session-1', limit=3)
+    assert 2 <= len(points) <= 3
+    assert points[0]['equity'] == D(50)
+    assert points[-1]['equity'] == D('49.98')
+    assert points[-1]['drawdown'] == D('0.0004')
+
+
+def test_public_step_requires_reconciled_archive_before_fetch(ledger):
+    from dorothy.quant.micro.live import step
+    now = datetime.now(timezone.utc)
+    stamp = now - timedelta(seconds=3)
+    body = config() | {'evidence':'PUBLIC'}
+    ledger.command('public', 'configure', body, at=stamp)
+    asset = instrument() | {'expires_at':(now+timedelta(days=1)).isoformat(), 'evidence':'PUBLIC'}
+    ledger.command('source', 'rule', asset, at=stamp)
+    ledger.command('public-paper', 'start', {'data_version':'abcd'}, at=stamp)
+    called = []
+    def fetch(symbol):
+        called.append(symbol)
+        return {'received_at':now, 'bid':'100','ask':'101','bid_qty':'1','ask_qty':'1',
+                'raw_sha256':'a'*64,'source':'test stub of public quote'}
+    with pytest.raises(Rejected, match='RECONCILED_PUBLIC_REPLAY_REQUIRED'):
+        step(ledger,'obs',BTC,{},fetch=fetch)
+    assert not called
+    evidence = {'status':'COMPLETE','evidence':'EXPLORATORY','account_evidence':'PUBLIC',
+                'reconciliation':'PASS','snapshot':'abcd','quotes':[BTC],
+                'flows':[{'type':'FILL_OPEN','instrument':BTC}]}
+    assert not step(ledger,'obs',BTC,evidence,fetch=fetch)['duplicate']
+    assert step(ledger,'obs',BTC,evidence,fetch=fetch)['duplicate']
+    assert called == ['BTCUSDT']
+
+
+@pytest.mark.parametrize('count, expected', [(10, '49.3005'), (30, '47.4020'), (100, '41.5065')])
+def test_continuous_synthetic_sessions(count, expected):
+    starts = tuple(START+timedelta(hours=3*i) for i in range(count))
+    events = []
+    def event(stamp, key, action, payload=None):
+        events.append({'at':stamp.isoformat(), 'id':key, 'action':action, 'body':payload or {}})
+    event(START,'first-account','configure',config())
+    rules = instrument() | {'expires_at':(START+timedelta(days=30)).isoformat()}
+    event(START,'btc-fixture-rule','rule',rules)
+    end_prices = ('101','99','98')
+    for i, start in enumerate(starts):
+        stamp = int((start-START).total_seconds())
+        event(start,f'session-{i}','start',{'purpose':'REPLAY','mode':'MANUAL','minutes':120,
+                                          'limits':{'warmup_quotes':1}})
+        event(start+timedelta(seconds=1),f'quote-{i}','quote',quote(second=stamp+1))
+        event(start+timedelta(seconds=2),f'order-{i}','reserve',{'legs':[leg(notional='10')]})
+        event(start+timedelta(seconds=3),f'entry-{i}','quote',quote(second=stamp+3))
+        event(start+timedelta(seconds=4),f'close-{i}','close')
+        price = end_prices[i%3]
+        event(start+timedelta(seconds=5),f'exit-{i}','quote',quote(second=stamp+5,bid=price,ask=price))
+        event(start+timedelta(minutes=120),f'end-{i}','end')
+    data = json.dumps(events).encode()
+    protocol = Protocol(snapshot=sha256(data).hexdigest(), starts=starts, minutes=120,
+                        label='synthetic continuous loss fixture', sample='SYNTHETIC')
+    output = replay(protocol,data)
+    assert output['distribution']['count'] == count
+    assert output['distribution']['no_trade'] == 0
+    gains = (D('0.0799'), D('-0.1199'), D('-0.2198'))
+    assert D(expected) == D(50) + sum(gains[i%3] for i in range(count))
+    assert output['account']['account']['cash'] == D(expected)
+
+
+@pytest.mark.parametrize('leverage', [1, 2, 3, 5, 10, 20, 25, 50, 75, 100])
+def test_fixed_notional_and_collateral_stress(leverage):
+    data = Quote.model_validate(quote(PERP, 1))
+    rule = Instrument.model_validate(instrument(PERP, minimum='1'))
+    fixed_notional = estimate(Leg.model_validate(leg(PERP, notional='100', leverage=leverage)),rule,data,Limits())
+    fixed_margin = estimate(Leg.model_validate(leg(PERP, notional=str(leverage), leverage=leverage)),rule,data,Limits())
+    assert fixed_notional.notional == D(100)
+    assert fixed_notional.margin == D(100)/leverage
+    assert fixed_margin.notional == D(leverage)
+    assert fixed_margin.margin == D(1)
+    result = stress({'BTC':fixed_notional.notional}, {'BTC':'-0.05'}, '50')
+    assert result['net_pnl'] == -D(5)
+
+
+def test_beta_adjustment_requires_point_in_time_calibration(ledger):
+    setup(ledger, mode='HEDGED_PORTFOLIO', rule_keys=(PERP, ETH_PERP))
+    signal = {'strategy':'beta-exploration','observed_at':START.isoformat(),'available_at':START.isoformat(),
+              'hold_minutes':5,'evidence':'fixture','quality':'VERIFIED'}
+    signals = [signal | {'instrument':PERP,'direction':'LONG'},
+               signal | {'instrument':ETH_PERP,'direction':'SHORT'}]
+    request = {'method':'BETA_NEUTRAL','gross_fraction':'0.42','signals':signals}
+    state, flows, _ = command(ledger,'no-beta','allocate',2,request)
+    assert flows[0]['rejections'][0]['reason'] == 'BETA_CALIBRATION_UNAVAILABLE'
+    y = [((i*17)%13-6)*0.001 for i in range(60)]
+    x = [1.5*value+((i*7)%5-2)*0.00025 for i,value in enumerate(y)]
+    observations = []
+    for i,(left,right) in enumerate(zip(x,y)):
+        stamp = (START-timedelta(minutes=(59-i)*5)).isoformat()
+        observations.extend({'instrument':asset,'timestamp':stamp,'available_at':stamp,'value':change}
+                            for asset,change in ((PERP,left),(ETH_PERP,right)))
+    state, flows, _ = command(ledger,'has-beta','allocate',3,request | {
+        'calibration': {'observations':observations,'interval_minutes':5,'window':60,'min_samples':60,
+                        'protocol':'beta-fixture'},
+    })
+    assert flows[0]['decision'] == 'ALLOW'
+    assert abs(flows[0]['beta_adjusted_exposure']) <= D('0.4')
+    assert len(state.account.orders) == 2
+
+
+def test_operator_public_loop_keeps_cash_when_strategy_evidence_missing(ledger):
+    from dorothy.quant.micro.live import run
+    now = datetime.now(timezone.utc)
+    stamp = now - timedelta(seconds=3)
+    ledger.command('public', 'configure', config() | {'evidence':'PUBLIC'}, at=stamp)
+    ledger.command('spot-rule', 'rule', instrument() | {
+        'expires_at':(now+timedelta(days=1)).isoformat(), 'evidence':'PUBLIC',
+    }, at=stamp)
+    ledger.command('paper', 'start', {'data_version':'abcd','mode':'AUTO','strategy':'verified-plan'}, at=stamp)
+    evidence = {'status':'COMPLETE','evidence':'EXPLORATORY','account_evidence':'PUBLIC',
+                'reconciliation':'PASS','snapshot':'abcd','quotes':[BTC],
+                'flows':[{'type':'FILL_CLOSE','instrument':BTC}]}
+    def fetch(symbol):
+        assert symbol == 'BTCUSDT'
+        return {'received_at':now,'bid':'100','ask':'101','bid_qty':'1','ask_qty':'1',
+                'raw_sha256':'a'*64,'source':'synthetic fixture of public adapter'}
+    result = run(ledger,[BTC],evidence,max_cycles=1,fetch=fetch,
+                 read_allocation=lambda:{'signals':[{'strategy':'wrong-plan'}]})
+    assert result['cycles'] == 1
+    assert result['status'] == 'NO_TRADE'
+    assert ledger.read().session.id == 'paper'
+    assert not ledger.read().account.orders

@@ -60,6 +60,7 @@ tr:hover td { background: #1a2634; }
 .badge[data-tone="good"] { color: var(--green); }
 .badge[data-tone="warning"] { color: var(--warning); }
 .badge[data-tone="bad"] { color: var(--error); }
+.micro-feedback:empty { display: none; }
 .notice { padding: 13px 15px; background: #161e2a; border-left: 2px solid var(--gold); border-radius: 4px; margin-bottom: 14px; line-height: 1.55; }
 .chart { width: 100%; height: 310px; display: block; }
 .legend { min-height: 24px; font: 12px ui-monospace,monospace; color: var(--subtle); margin-top: 7px; overflow-wrap: anywhere; }

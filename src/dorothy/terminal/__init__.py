@@ -16,7 +16,9 @@ VIEWS = ('/system/status','/system/resources','/jobs/history','/market/ohlcv','/
          '/data/sources','/data/assets','/data/coverage','/data/quality','/data/futures/funding',
          '/data/futures/open-interest','/data/macro','/data/macro/series','/data/gold','/data/warehouse',
          '/research/factors','/research/factor-series','/research/experiments','/research/datasets',
-         '/micro/status','/micro/events','/micro/history')
+         '/micro/status','/micro/events','/micro/history','/micro/timeline')
+MICRO_WRITES = frozenset(('/micro/configure', '/micro/start', '/micro/preview',
+                          *('/micro/session/' + action for action in ('pause','resume','close','end','tick'))))
 
 
 class Sessions:
@@ -43,6 +45,8 @@ class Sessions:
         return self.active.get(request.cookies.get(COOKIE,''),0) > time.monotonic()
 
     def authorize_api(self, request):
+        if request.method == 'POST' and request.url.path in MICRO_WRITES:
+            return self.same_origin(request) and self.authorized(request)
         return request.method == 'GET' and request.url.path in VIEWS and self.authorized(request)
 
     def admit(self, password):

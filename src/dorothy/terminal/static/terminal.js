@@ -473,9 +473,10 @@ function microAction(label, path, payload, feedback, {preview = false} = {}) {
       const refusal = response.flows?.find(event => event.type === 'REJECT');
       if (preview) {
         const margin = response.plans?.map(plan => plan.margin).join(' / ');
-        const fees = response.plans?.map(plan => plan.fees).join(' / ');
+        const costs = response.cost_scenarios?.map(sc => ['LOW','BASE','HIGH']
+          .map(key => number.format(Number(sc[key].round_trip))).join(' / ')).join(' ｜ ');
         feedback.textContent = response.decision === 'ALLOW'
-          ? `ALLOW · 各腿保证金 ${margin} USDT · 买卖费用预留 ${fees} USDT`
+          ? `ALLOW · 保证金 ${margin} USDT · 各腿往返成本低/基准/高 ${costs} USDT · 压力净盈亏 ${display(response.stress.net_pnl)} USDT`
           : `REJECT · ${response.reason}`;
       } else if (refusal) feedback.textContent = refusal.reason;
       else await render();
@@ -498,13 +499,13 @@ async function micro() {
     api('/micro/status'), api('/micro/history'), api('/micro/events', {limit: 20}),
   ]);
   const data = current.data;
-  const feedback = notice('');
+  const feedback = node('div','notice micro-feedback');
   feedback.setAttribute('role', 'status');
   if (!data.account) {
     const fields = {budget: '200', rate: '', source: ''};
     return [panel('配置独立模拟账户',
       notice('使用明确标注的假设输入启动隔离模拟。汇率用于初始换算及同口径报告。'),
-      put(node('div','filters'),
+      put(node('div','toolbar'),
         control('初始本金 CNY（100–300）', fields.budget, 'number', value => fields.budget = value),
         control('1 USDT 对应 CNY', fields.rate, 'number', value => fields.rate = value),
         control('汇率来源或假设说明', fields.source, 'text', value => fields.source = value)),
@@ -516,8 +517,11 @@ async function micro() {
   const account = data.account;
   const session = data.session;
   const active = session && !['ENDED','LIQUIDATED'].includes(session.status);
+  const timeline = session ? (await api('/micro/timeline',{session:session.id})).data.map(point => ({
+    ...point, equity:Number(point.equity), drawdown:Number(point.drawdown)*100,
+  })) : [];
   const form = {minutes: '150', mode: 'CASH_ONLY', margin: '80', loss: '5', cost: '2', trades: '10'};
-  const controls = node('div','filters');
+  const controls = node('div','toolbar');
   if (!active) {
     put(controls,
       control('时长分钟（120–180）',form.minutes,'number',value => form.minutes = value),
@@ -536,8 +540,10 @@ async function micro() {
       controls.append(microAction(label, '/micro/session/'+action, () => ({}), feedback));
     }
   }
+  const previewFeedback = node('div','notice micro-feedback');
+  previewFeedback.setAttribute('role','status');
   const preview = {btc: '0', eth: '0', direction: 'LONG', market: 'SPOT'};
-  const positionRows = Object.entries(data.positions).map(([id,p]) => ({id,...p}));
+  const positionRows = Object.entries(data.positions).map(([id,p]) => ({id,...p,...data.position_metrics[id]}));
   const fillRows = events.data.flatMap(event => event.flows.map(flow => ({at: event.utc,...flow})))
     .filter(item => item.type !== 'STATE').slice(0,30);
   const rows = history.data.map(item => ({...item.performance, id: item.session.id, status: item.status}));
@@ -562,7 +568,7 @@ async function micro() {
     ])),
     panel('会话控制',controls,...(range ? [range] : []),feedback),
     panel('组合风险预览',
-      put(node('div','filters'),
+      put(node('div','toolbar'),
         control('BTC 计划名义 USDT',preview.btc,'number',value => preview.btc = value),
         control('ETH 计划名义 USDT',preview.eth,'number',value => preview.eth = value),
         control('市场类型',preview.market,'select',value => preview.market = value,
@@ -573,9 +579,12 @@ async function micro() {
         [`BINANCE:${preview.market}:BTCUSDT`,preview.btc,'LONG'],
         [`BINANCE:${preview.market}:ETHUSDT`,preview.eth,preview.direction],
       ].filter(([,size]) => Number(size) > 0).map(([instrument,notional,direction]) =>
-        ({instrument,notional,direction,leverage:1}))}),feedback,{preview:true})),
+        ({instrument,notional,direction,leverage:1}))}),previewFeedback,{preview:true}),previewFeedback),
     panel('持仓',table([['资产', 'id'],['方向',row => row.plan.leg.direction],['数量','quantity'],
-      ['入场价','entry'],['逐仓保证金','margin'],['设定杠杆',row => row.plan.leg.leverage]],positionRows,'空仓')),
+      ['入场价','entry'],['逐仓保证金','margin'],['名义敞口','notional'],['未实现盈亏','unrealized'],
+      ['设定杠杆',row => row.plan.leg.leverage]],positionRows,'空仓')),
+    plot('本次会话净值',timeline,{time:'at',field:'equity',unit:'USDT · UTC'}),
+    plot('本次会话回撤',timeline,{time:'at',field:'drawdown',unit:'% · UTC'}),
     panel('风险与成交记录',table([['UTC',row => utc(row.at)],['类型','type'],['资产','instrument'],
       ['价格','price'],['成交费用','fee'],['原因','reason']],fillRows,'暂无记录')),
     panel('历史会话',table([['会话','id'],['状态','status'],['净盈亏 USDT','net_pnl'],

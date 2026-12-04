@@ -137,6 +137,10 @@ try {
     await until(()=>js("document.querySelector('#screen').innerText.includes('PAUSED')"), 'cash-only pause');
     await js("Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='复核并恢复').click()");
     await until(()=>js("document.querySelector('#screen').innerText.includes('NO_TRADE')"), 'cash-only resume');
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await delay(200);
+    assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'),true);
+    await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
     if (output) {
       await mkdir(output,{recursive:true,mode:0o700});
       const shot=await cdp('Page.captureScreenshot',{format:'png',fromSurface:true});

@@ -33,4 +33,4 @@ V2.0 增加 `/data/warehouse` 与 `/research/factor-series`，并提供同源 Te
 
 ## Micro Quant 本机模拟接口
 
-`GET /micro/status` 返回净值、资金、持仓与会话状态。 `GET /micro/events` 支持 `session`、`limit` 与 `before`，`GET /micro/history` 返回最近会话。 `POST /micro/configure`、`POST /micro/start` 和 `POST /micro/session/{pause|resume|close|end|tick}` 要求 `X-Idempotency-Key`。 `POST /micro/preview` 接收最多两腿并返回当时风控结果。浏览器写请求须来自本机认证同源会话。本机脚本可使用项目 Bearer 认证。行情、合约规则、回放和研究由隔离 CLI 管理。
+`GET /micro/status` 返回净值、资金、持仓与会话状态。 `GET /micro/events` 支持 `session`、`limit` 与 `before`，`GET /micro/history` 返回最近会话，`GET /micro/timeline?session=<会话ID>` 返回有上限的净值、回撤和敞口点。 `POST /micro/configure`、`POST /micro/start` 和 `POST /micro/session/{pause|resume|close|end|tick}` 要求 `X-Idempotency-Key`。 `POST /micro/preview` 接收最多两腿并返回当时风控结果。浏览器写请求须来自本机认证同源会话。本机脚本可使用项目 Bearer 认证。行情、合约规则、回放和研究由隔离 CLI 管理。

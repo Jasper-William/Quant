@@ -8,7 +8,7 @@ from .book import (
     Account, Order, Position, Rejected, authorize, estimate, executable_price,
     maintenance, mark, qualified, tier_for,
 )
-from .models import AccountConfig, Funding, Instrument, Leg, Model, Quote, SessionConfig
+from .models import AccountConfig, Funding, Instrument, Leg, Model, Quote, Rebalance, SessionConfig
 
 TERMINAL = frozenset({'ENDED', 'LIQUIDATED'})
 ENTRY = frozenset({'READY', 'RUNNING', 'NO_TRADE'})
@@ -24,6 +24,9 @@ class Session(Model):
     opening_fees: Decimal
     opening_funding: Decimal
     opening_turnover: Decimal
+    opening_realized: Decimal
+    opening_slippage: Decimal
+    opening_liquidation_loss: Decimal
     status: str = 'PREFLIGHT'
     close_after: datetime | None = None
     reason: str = 'PREFLIGHT'
@@ -34,6 +37,8 @@ class Session(Model):
     rejections: int = 0
     rebalances: int = 0
     last_rebalance: datetime | None = None
+    reductions: dict[str, Decimal] = Field(default_factory=dict)
+    reduce_after: datetime | None = None
     max_drawdown: Decimal = ZERO
     best_trade: Decimal | None = None
     worst_trade: Decimal | None = None
@@ -93,7 +98,7 @@ class Engine:
         if self.session.close_after is None:
             delay = timedelta(seconds=self.limits.delay_seconds)
             self.set_session(close_after=self.now + delay)
-        self.set_session(status=state, reason=reason)
+        self.set_session(status=state, reason=reason, reductions={}, reduce_after=None)
         self.log('RISK' if state == 'RISK_STOPPED' else 'STATE', state=state, reason=reason)
 
     def expiry(self):
@@ -131,6 +136,8 @@ class Engine:
             id=ident, config=config, started_at=self.now, deadline=self.now + timedelta(minutes=config.minutes),
             opening_equity=equity, peak=equity, opening_fees=self.account.fees,
             opening_funding=self.account.funding, opening_turnover=self.account.turnover,
+            opening_realized=self.account.realized, opening_slippage=self.account.slippage,
+            opening_liquidation_loss=self.account.liquidation_loss,
             status=states.get(config.mode, 'WARMING_UP'),
             reason='CASH_ONLY' if config.mode == 'CASH_ONLY' else 'DATA_PREFLIGHT_REQUIRED',
         ), quotes={})
@@ -185,7 +192,8 @@ class Engine:
 
     def gate(self, legs):
         self.expiry()
-        if self.session is None or self.session.status not in ENTRY or self.session.close_after:
+        if (self.session is None or self.session.status not in ENTRY or self.session.close_after
+                or self.session.reductions):
             raise Rejected('SESSION_NOT_ACCEPTING_ORDERS')
         mode = self.session.config.mode
         if mode == 'CASH_ONLY' or not 1 <= len(legs) <= (1 if mode == 'SINGLE_ASSET' else 2):
@@ -233,6 +241,63 @@ class Engine:
                      margin=plan.margin, fees=plan.fees, buffer=plan.buffer, reserved=plan.reserved)
         self.set_account(orders=orders)
         self.set_session(status='RUNNING', reason='ORDERS_RESERVED', orders=self.session.orders + len(plans))
+
+    def rebalance(self, body):
+        request = Rebalance.model_validate(body)
+        if (not self.session or self.session.status not in ENTRY or self.session.close_after
+                or self.session.reductions or self.account.orders or not self.account.positions):
+            raise Rejected('REBALANCE_PREFLIGHT_FAILED')
+        if self.session.config.purpose == 'PAPER' and not request.validated:
+            raise Rejected('RISK_IMPROVEMENT_UNVERIFIED')
+        if self.session.rebalances >= self.limits.max_rebalances or (
+            self.session.last_rebalance is not None and
+            self.now - self.session.last_rebalance < timedelta(seconds=self.limits.rebalance_cooldown_seconds)
+        ):
+            raise Rejected('REBALANCE_FREQUENCY_LIMIT')
+        if self.now >= self.session.deadline - timedelta(minutes=self.limits.stop_entry_minutes):
+            raise Rejected('ENTRY_CUTOFF')
+        if set(request.targets) != set(self.account.positions):
+            raise Rejected('REBALANCE_MUST_COVER_EXISTING_LEGS')
+        equity = self.account.metrics(self.state.quotes)['equity']
+        if equity <= ZERO:
+            raise Rejected('ACCOUNT_RISK_STOP')
+        quantities, shares = {}, []
+        costs = turnover = ZERO
+        for key, position in self.account.positions.items():
+            rule, quote = position.plan.rule, self.state.quotes.get(key)
+            qualified(rule, quote, self.now, self.limits, self.account.config.evidence)
+            unit = mark(rule, quote) * rule.multiplier
+            existing = unit * position.quantity
+            target = request.targets[key]
+            if target > existing:
+                raise Rejected('AUTOMATIC_REBALANCE_CANNOT_INCREASE_EXPOSURE')
+            quantity = floor_step((existing - target) / unit, rule.quantity_step)
+            shares.append(quantity / position.quantity)
+            value = quantity * unit
+            if value < max(rule.min_notional, self.limits.rebalance_min_notional,
+                           equity * self.limits.rebalance_weight_delta):
+                continue
+            exit_price = executable_price(rule, quote, position.plan.leg.direction.execution(closing=True))
+            costs += quantity * rule.multiplier * (exit_price * rule.taker + abs(quote.mid - exit_price))
+            turnover += value
+            quantities[key] = quantity
+        if not quantities:
+            raise Rejected('REBALANCE_BELOW_THRESHOLD')
+        if self.session.config.mode == 'HEDGED_PORTFOLIO' and (
+            len(quantities) != 2 or max(shares) - min(shares) > Decimal('0.02')
+        ):
+            raise Rejected('REBALANCE_WOULD_BREAK_HEDGE')
+        if costs >= request.improvement or costs+self.session_cost() >= self.session.opening_equity*self.limits.max_cost:
+            raise Rejected('REBALANCE_COST_EXCEEDS_BENEFIT_OR_BUDGET')
+        if turnover+self.account.turnover-self.session.opening_turnover > (
+            self.session.opening_equity*self.limits.max_turnover_multiple
+        ):
+            raise Rejected('TURNOVER_BUDGET')
+        delay = timedelta(seconds=self.limits.delay_seconds)
+        self.set_session(reductions=quantities, reduce_after=self.now + delay, last_rebalance=self.now,
+                         rebalances=self.session.rebalances + 1)
+        self.log('REBALANCE', quantities=quantities, estimated_cost=costs, evidence=request.evidence,
+                 action='REDUCE_POSITION')
 
     def session_cost(self):
         return self.account.fees - self.session.opening_fees + max(ZERO, self.session.opening_funding - self.account.funding)
@@ -332,17 +397,29 @@ class Engine:
             self.closing('STOP_OR_HOLDING_LIMIT', 'RISK_STOPPED')
         if liquidated or (self.session.close_after is not None and quote.observed_at >= self.session.close_after):
             self.exit_position(key, quote, position, liquidated=liquidated)
+        elif key in self.session.reductions and quote.observed_at >= self.session.reduce_after:
+            target = self.session.reductions[key]
+            filled = self.exit_position(key, quote, position, liquidated=False, requested=target)
+            if filled:
+                remaining = self.session.reductions.copy()
+                if filled < target:
+                    remaining[key] -= filled
+                else:
+                    remaining.pop(key)
+                self.set_session(reductions=remaining, reduce_after=self.session.reduce_after if remaining else None)
 
-    def exit_position(self, key, quote, position, *, liquidated):
+    def exit_position(self, key, quote, position, *, liquidated, requested=None):
         rule = position.plan.rule
         side = position.plan.leg.direction.execution(closing=True)
         price = executable_price(rule, quote, side)
         cap = quote.bid_size if side == 'SELL' else quote.ask_size
         quantity = position.quantity if liquidated else min(position.quantity, floor_step(cap, rule.quantity_step))
+        if requested is not None:
+            quantity = min(requested, quantity)
         notional = price * quantity * rule.multiplier
         if price <= ZERO or quantity <= ZERO or (not liquidated and notional < rule.min_notional):
             self.log('CLOSE_PENDING', instrument=key, reason='PRICE_SIZE_OR_MINIMUM')
-            return
+            return ZERO
         share = quantity / position.quantity
         fee = notional * (rule.taker + (rule.liquidation_fee if liquidated else ZERO))
         pnl = position.pnl(price) * share
@@ -382,6 +459,7 @@ class Engine:
             self.closing('LEG_LIQUIDATED', 'RISK_STOPPED')
             if not positions and self.account.cash <= ZERO:
                 self.set_session(status='LIQUIDATED')
+        return quantity
 
     def fill_orders(self, quote):
         for key, order in list(self.account.orders.items()):
@@ -493,6 +571,8 @@ class Engine:
                     self.reserve(ident, result['legs'])
                 elif self.session and self.session.status in ENTRY and not self.account.positions:
                     self.set_session(status='NO_TRADE', reason=result['reason'])
+            elif action == 'rebalance':
+                self.rebalance(body)
             elif action == 'funding':
                 self.funding(body)
             elif action == 'tick':

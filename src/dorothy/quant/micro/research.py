@@ -8,6 +8,7 @@ from statistics import median
 from pydantic import Field, field_validator
 
 from ..cost import ZERO
+from .book import position_status
 from .models import InstrumentId, Model, Positive, utc
 from .portfolio import Signal
 from .session import Engine, State, TERMINAL
@@ -98,8 +99,16 @@ def overview(state, *, at=None):
     figures = None
     if active:
         pnl = current['equity'] - active.opening_equity
-        figures = {'net_pnl': pnl, 'return': pnl / active.opening_equity,
-                   'cost': account.fees - active.opening_fees, 'funding': account.funding - active.opening_funding,
+        fees = account.fees - active.opening_fees
+        slip = account.slippage - active.opening_slippage
+        funding = account.funding - active.opening_funding
+        figures = {'net_pnl': pnl, 'gross_pnl_approximate': pnl + fees + slip - funding,
+                   'return': pnl / active.opening_equity,
+                   'cost': fees, 'slippage': slip, 'funding': funding,
+                   'liquidation_loss': account.liquidation_loss - active.opening_liquidation_loss,
+                   'realized_pnl': account.realized - active.opening_realized, 'unrealized_pnl': current['unrealized'],
+                   'best_trade': active.best_trade, 'worst_trade': active.worst_trade,
+                   'closed_position_seconds': active.opened_seconds,
                    'turnover': (account.turnover - active.opening_turnover) / active.opening_equity,
                    'max_drawdown': active.max_drawdown, 'round_trips': active.round_trips,
                    'started_at': active.started_at, 'deadline': active.deadline,
@@ -110,6 +119,8 @@ def overview(state, *, at=None):
             'initial_cny': account.config.initial_cny, 'fx': account.config.fx,
             'equity_cny_at_initial_rate': current['equity'] * account.config.fx.cny_per_usdt,
             'account': current, 'positions': account.positions, 'pending_orders': account.orders,
+            'position_metrics': {key: position_status(position,state.quotes.get(key))
+                                 for key,position in account.positions.items()},
             'session': active, 'performance': figures}
 
 
@@ -148,6 +159,13 @@ def replay(protocol, source_bytes):
         raise ValueError('snapshot does not exercise every preregistered start')
     returns = [result['return'] for result in results]
     losses = [value for value in returns if value < ZERO]
+    streak, longest = 0, 0
+    for value in returns:
+        streak = streak+1 if value < ZERO else 0
+        longest = max(longest, streak)
+    no_trade = sum(not row['fills'] for row in results)
+    count = len(returns)
+    risk_stop = sum(flow['type'] == 'RISK' and flow.get('state') == 'RISK_STOPPED' for flow in flows)
     return {'status': 'COMPLETE' if len(results) == len(starts) else 'UNRESOLVED',
             'evidence': protocol.sample, 'snapshot': protocol.snapshot,
             'reconciliation': 'PASS', 'account_evidence': state.account.config.evidence if state.account else None,
@@ -157,7 +175,10 @@ def replay(protocol, source_bytes):
             'distribution': {'count': len(returns), 'median': median(returns) if returns else None,
                              'mean': sum(returns, ZERO) / len(returns) if returns else None,
                              'worst': min(losses) if losses else None,
-                             'no_trade': sum(not row['fills'] for row in results),
+                             'no_trade': no_trade, 'no_trade_rate': Decimal(no_trade)/count if count else None,
+                             'wins': sum(value > ZERO for value in returns), 'losses': len(losses),
+                             'longest_loss_streak': longest, 'risk_stops': risk_stop,
+                             'principal_survives': state.account is not None and state.account.cash > ZERO,
                              'liquidations': sum(flow['type'] == 'LIQUIDATION' for flow in flows),
                              'total_cost': sum((row['cost'] for row in results), ZERO)},
             'event_digest': sha256(canonical(flows).encode()).hexdigest(), 'flows': flows}

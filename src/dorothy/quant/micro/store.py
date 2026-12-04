@@ -34,13 +34,13 @@ def ledger_path(settings):
 
 
 class Ledger:
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self, path):
         self.path = path
 
     @contextmanager
-    def connect(self, *, write=False):
+    def connect(self, *, write=False, migration=False):
         if not write and not self.path.exists():
             yield None
             return
@@ -63,7 +63,7 @@ class Ledger:
                 )''')
                 db.execute('CREATE INDEX events_session ON events(session, seq)')
                 db.execute(f'PRAGMA user_version={self.VERSION}')
-            elif version != self.VERSION:
+            elif version != self.VERSION and not (migration and version == 1):
                 raise ValueError('unsupported paper ledger schema')
             yield db
             db.commit()
@@ -142,6 +142,59 @@ class Ledger:
                     ORDER BY max(seq) DESC LIMIT ?
                 ) ORDER BY seq DESC
             ''', (limit,))]
+
+    def timeline(self, session, *, limit=200):
+        if type(limit) is not int or not 2 <= limit <= 500:
+            raise ValueError('invalid timeline limit')
+        with self.connect() as db:
+            if db is None:
+                return []
+            count = db.execute('SELECT count(*) FROM events WHERE session=?', (session,)).fetchone()[0]
+            stride = max(1, (count + limit - 3) // (limit - 1))
+            rows = db.execute("""
+                SELECT utc, projection FROM (
+                    SELECT utc, projection, row_number() OVER (ORDER BY seq) AS row
+                    FROM events WHERE session=?
+                ) WHERE row = 1 OR row = ? OR (row - 1) % ? = 0
+                ORDER BY row
+            """, (session, count, stride))
+            points = []
+            for row in rows:
+                state = State.model_validate_json(row['projection'])
+                metrics = state.account.metrics(state.quotes)
+                equity = metrics['equity']
+                drawdown = max(Decimal(0), (state.session.peak-equity)/state.session.peak)
+                points.append({'at': row['utc'], 'equity': equity, 'drawdown': drawdown, 'gross': metrics['gross']})
+            return points
+
+    def migrate(self, *, apply=False):
+        if not self.path.is_file():
+            return {'status': 'NO_DATA', 'events': 0}
+        with self.connect(write=apply, migration=True) as db:
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version == self.VERSION:
+                return {'status': 'CURRENT', 'ledger_schema': version}
+            state, count = State(), 0
+            for row in db.execute('SELECT * FROM events ORDER BY seq'):
+                state, flows = Engine(state, datetime.fromisoformat(row['utc'])).apply(
+                    row['id'], row['action'], json.loads(row['payload']))
+                if canonical(flows) != row['flows']:
+                    raise ValueError(f'migration would change historical flows at sequence {row["seq"]}')
+                upgraded = json.loads(canonical(state))
+                baseline = json.loads(row['projection'])
+                if upgraded['session'] is not None:
+                    for key in ('opening_realized', 'opening_slippage', 'opening_liquidation_loss',
+                                'reductions', 'reduce_after'):
+                        upgraded['session'].pop(key)
+                if upgraded != baseline:
+                    raise ValueError(f'migration would change historical balances at sequence {row["seq"]}')
+                if apply:
+                    db.execute('UPDATE events SET projection=? WHERE seq=?', (canonical(state), row['seq']))
+                count += 1
+            if apply:
+                db.execute(f'PRAGMA user_version={self.VERSION}')
+            return {'status': 'MIGRATED' if apply else 'DRY_RUN_PASS', 'events': count,
+                    'from_schema': version, 'to_schema': self.VERSION}
 
     def validate(self):
         with self.connect() as db:

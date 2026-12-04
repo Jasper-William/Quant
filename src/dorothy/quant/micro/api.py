@@ -6,8 +6,9 @@ from fastapi import Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from .book import Rejected
+from .book import Rejected, projected_costs
 from .models import AccountConfig, Identifier, Leg, Model, SessionConfig
+from .portfolio import stress
 from .research import overview
 from .session import Engine
 from .store import Ledger, canonical, ledger_path
@@ -64,6 +65,10 @@ def mount_micro(app, settings, auth, terminal):
     def history():
         return response([overview(state) for state in ledger.sessions(30)])
 
+    @app.get('/micro/timeline', dependencies=[Depends(read_access)])
+    def timeline(session: Identifier, limit: int = Query(150, ge=5, le=200)):
+        return response(ledger.timeline(session, limit=limit))
+
     @app.post('/micro/configure', dependencies=[Depends(write_access)])
     def configure(body: AccountConfig, idempotency_key: Annotated[Identifier, Header(alias='X-Idempotency-Key')]):
         return execute(idempotency_key, 'configure', body.model_dump(mode='json'))
@@ -86,4 +91,13 @@ def mount_micro(app, settings, auth, terminal):
             plans = engine.gate(body.legs)
         except Rejected as error:
             return response({'decision': 'REJECT', 'reason': str(error)})
-        return response({'decision': 'ALLOW', 'plans': plans, 'metrics': engine.account.metrics(engine.state.quotes)})
+        metrics = engine.account.metrics(engine.state.quotes)
+        notionals = {plan.rule.id: plan.notional * plan.leg.direction.sign for plan in plans}
+        adverse = {key: -engine.limits.stress_move if value > 0 else engine.limits.stress_move
+                   for key,value in notionals.items()}
+        return response({'decision': 'ALLOW', 'plans': plans, 'metrics': metrics,
+                         'projected_gross': metrics['gross'] + sum(abs(value) for value in notionals.values()),
+                         'projected_net': metrics['net'] + sum(notionals.values()),
+                         'cost_scenarios': [projected_costs(plan,engine.state.quotes[plan.rule.id],
+                                                           engine.account.config.principal) for plan in plans],
+                         'stress': stress(notionals, adverse, metrics['equity'])})

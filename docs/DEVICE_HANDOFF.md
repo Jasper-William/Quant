@@ -4,6 +4,8 @@
 
 笔记本为 macOS arm64。以 GitHub 的 Git 对象恢复完整历史，按对象哈希核对 30 个提交、261 个文件对象、30 个根树，`git fsck --full` 通过。原项目目录含独立空 Git 工作区，新副本在其下独立开发。锁定 Python 3.12.16、uv 0.13.12。基线自动测试 115 通过。V4.1 测试及证据见 [集中验收](MICRO_QUANT_REPORT.md)。[开发分支 CI](https://github.com/Jasper-William/Quant/actions?query=branch%3Acodex%2Fv4-1-micro-quant)
 
+本轮全量回归 151 通过，0 失败、0 跳过。隔离浏览器和锁定依赖审计完成。首阶段提交 `e133a2bb32d44e2ada1a94347735a5757bf8c855` 已同步，锁定测试与 [分支 CI](https://github.com/Jasper-William/Quant/actions/runs/47329963251)、[PR CI](https://github.com/Jasper-William/Quant/actions/runs/47333757127) 通过。开发成果叠加于 [草稿 PR #8](https://github.com/Jasper-William/Quant/pull/8)。本文件随交付提交发布，精确头部以 Git 引用及最终交付消息为准。[当前 Checks](https://github.com/Jasper-William/Quant/pull/8/checks)
+
 ## 2026-12-07 在 Mac mini 接续
 
 1. 在现有副本执行 `git status --short --branch`、`git branch -vv` 和 `git fetch origin --prune`，记录本地修改及未推送提交。若使用独立验证目录，先确保目标目录不存在。
@@ -18,7 +20,7 @@
    ```
 
    另一个终端指向同一夹具目录运行 `node tests/terminal_browser.mjs`，随后关闭本次前台进程。运行夹具前确认当前 shell 无旧的 `DOROTHY_STORAGE`、`DOROTHY_BACKUPS` 和交易或数据源凭据。使用已有的项目配置及 TLS 许可流程时仍以办公室设备状态为准。
-4. 核查现有 V4 实验、行情库、生产服务和备份。Micro 模拟 v1 单独使用 `.runtime/micro-quant/ledger.sqlite3`，生产行情及 V4 的文件账本无需 schema 迁移。已存在 Micro 账本时先保留一致性副本，在独立临时工作目录用 `dorothy micro validate` 比对事件、净值、持仓与待成交。当前迁移试验只覆盖新 schema 和合成样本。禁止用新账户替换旧余额。
+4. 核查现有 V4 实验、行情库、生产服务和备份。Micro 模拟采用独立 schema v2，使用 `.runtime/micro-quant/ledger.sqlite3`，生产行情及 V4 的文件账本无需 schema 迁移。已存在首阶段的 Micro v1 账本时先保留一致性副本。在独立临时工作目录先运行 `dorothy micro migrate`，比对原流水和投影。只在此副本核对通过并取得生产迁移授权后才对运行账本使用 `dorothy micro migrate --apply`。随后用 `dorothy micro validate` 再验证事件、净值、持仓和待成交。隔离测试已验证 dry-run 的数据库字节不变，迁移后原始事件与余额一致。禁止用新账户替换旧余额。
 5. 初次隔离启动可使用现金会话。实时市场能力依赖已核验规则、数据许可及本机已对账的公开回放，状态见集中报告。生产服务切换、备份目标、FileVault、重启及生产数据迁移独立验收。
 
 回滚时停止本次新启动的独立 API，保留新账本和只读验证记录，继续使用原服务和原数据。若已获后续生产切换授权且遇到故障，按既有备份恢复规程从验证过的升级前快照恢复到独立目标，校验后再决定是否切换。[既有备份规程](BACKUP_RECOVERY.md)

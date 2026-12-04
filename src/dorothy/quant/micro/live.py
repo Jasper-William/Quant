@@ -37,3 +37,49 @@ def step(ledger, key, instrument, historical, *, fetch=public_quote):
              'evidence': 'PUBLIC'}
     state, flows, duplicate = ledger.command(key, 'quote', quote)
     return overview(state) | {'flows': flows, 'duplicate': duplicate}
+
+
+def run(ledger, instruments, historical, *, read_allocation, interval=5, max_cycles=None,
+        fetch=public_quote, sleep=None):
+    """Operator-owned loop. Its exit leaves the ledger and open exposure intact."""
+    from time import sleep as wait
+    from uuid import uuid4
+
+    if not 3 <= interval <= 60 or not instruments or len(set(instruments)) != len(instruments):
+        raise ValueError('invalid public paper polling configuration')
+    if max_cycles is not None and not 1 <= max_cycles <= 3600:
+        raise ValueError('invalid paper cycle limit')
+    delay = sleep or wait
+    cycles = 0
+    session = ledger.read().session
+    if session is None:
+        raise Rejected('PUBLIC_PAPER_SESSION_REQUIRED')
+    while max_cycles is None or cycles < max_cycles:
+        state = ledger.read()
+        if state.session.id != session.id or state.session.status in {'ENDED', 'LIQUIDATED'}:
+            break
+        now = datetime.now(timezone.utc)
+        if now >= session.deadline:
+            ledger.command(str(uuid4()), 'tick', {})
+            break
+        tick = str(uuid4())
+        for offset, instrument in enumerate(instruments):
+            try:
+                step(ledger, f'{tick}:{offset}', instrument, historical, fetch=fetch)
+            except Rejected:
+                raise
+            except (ValueError, RuntimeError):
+                ledger.command(f'{tick}:interrupt', 'tick', {})
+                raise
+        ready = ledger.read()
+        current = ready.session
+        if (current.config.mode == 'AUTO' and current.status in {'READY','NO_TRADE','RUNNING'}
+                and not ready.account.positions and not ready.account.orders):
+            request = read_allocation()
+            if request and all(signal['strategy'] == current.config.strategy for signal in request.get('signals', ())):
+                ledger.command(f'{tick}:allocate', 'allocate', request)
+        cycles += 1
+        if max_cycles is None or cycles < max_cycles:
+            delay(interval)
+    state = ledger.read()
+    return overview(state,at=datetime.now(timezone.utc)) | {'cycles': cycles, 'driver': 'STOPPED'}

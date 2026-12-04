@@ -105,15 +105,20 @@ def archive_oi(settings, fetcher, day):
     root = settings.config[SOURCE]['archive']
     url = f'{root}/daily/metrics/{SYMBOL}/{SYMBOL}-metrics-{day}.zip'
     records, raw = checked_csv(settings, fetcher, url, {'create_time', 'symbol', 'sum_open_interest', 'sum_open_interest_value'})
-    rows = []
+    rows = {}
     for record in records:
         stamp = datetime.fromisoformat(record['create_time'])
         if record['symbol'] != SYMBOL or stamp.tzinfo is not None or stamp.second or stamp.microsecond or stamp.minute % 5:
             raise ValueError('Vision 合约标的或五分钟标签异常')
-        rows.append(row('oi_archive', 'vision_daily_metrics', stamp.replace(tzinfo=UTC), raw, day,
-                        open_interest_btc=number(record['sum_open_interest'], nonnegative=True),
-                        open_interest_value_usdt=number(record['sum_open_interest_value'], nonnegative=True)))
-    return rows
+        stamp = stamp.replace(tzinfo=UTC)
+        values = dict(open_interest_btc=number(record['sum_open_interest'], nonnegative=True),
+                      open_interest_value_usdt=number(record['sum_open_interest_value'], nonnegative=True))
+        if stamp in rows:
+            if any(rows[stamp][field] != value for field, value in values.items()):
+                raise ValueError('Vision 同一档案中的持仓量标签存在冲突')
+            continue
+        rows[stamp] = row('oi_archive', 'vision_daily_metrics', stamp, raw, day, **values)
+    return list(rows.values())
 
 
 def archive_funding(settings, fetcher, month):

@@ -15,7 +15,7 @@ Personal Financial Data Infrastructure & Quantitative Research Platform
 | 研究对象 | BTC/USDT、XAU/USD、美国宏观经济数据 |
 | 当前阶段 | 基础设施核心已验收，BTC/USDT 因子引擎已完成本地验证 |
 | 交易模式 | 研究用途，尚无模拟交易或实盘执行功能 |
-| 自动化测试 | 69 passed，1 条既有上游弃用警告 |
+| 自动化测试 | 72 passed，1 条既有上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 

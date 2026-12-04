@@ -173,3 +173,18 @@ def test_market_restrictions_stop_or_persist_retry_after(settings, code):
         assert len(calls) == 1
     finally:
         fetcher.close()
+
+
+@pytest.mark.parametrize('amount', ['42', '43'])
+def test_vision_repeated_labels_require_equal_normalized_oi(settings, amount):
+    basename = f'BTCUSDT-metrics-{DAY}'
+    label = midnight(DAY).strftime('%F %T')
+    header = ('create_time', 'symbol', 'sum_open_interest', 'sum_open_interest_value')
+    archive = archive_payload(basename, header, [(label, 'BTCUSDT', '42', '2100'),
+                                                 (label, 'BTCUSDT', amount, '2100')])
+    source = FakeArchive({basename + '.zip': archive})
+    if amount == '42':
+        assert len(archive_oi(settings, source, DAY)) == 1
+    else:
+        with pytest.raises(ValueError, match='标签存在冲突'):
+            archive_oi(settings, source, DAY)

@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta
 import json
+import sys
 
 import numpy as np
 import pytest
 
+from dorothy.cli import main
 from dorothy.core import Settings, UTC
 from dorothy.factors.config import selections, load_config
 from dorothy.factors.research import evaluate, preregister
@@ -128,3 +130,15 @@ def test_fred_refresh_updates_validity_and_retains_matching_release():
     assert merged['realtime_end'] == '2024-04-01' and merged['release_evidence']
     changed, = merge_vintages([prior, fresh | {'value': 101}]).values()
     assert not changed.get('release_evidence')
+
+
+
+def test_cli_reports_duplicate_config_without_traceback(settings, monkeypatch, capsys):
+    with (settings.home / 'config/scheduler.toml').open('a') as f:
+        f.write('\n[storage]\nroot="bad"\n')
+    monkeypatch.setenv('DOROTHY_HOME', str(settings.home))
+    monkeypatch.setattr(sys, 'argv', ['dorothy', 'data', 'coverage'])
+    with pytest.raises(SystemExit, match='1'):
+        main()
+    detail = json.loads(capsys.readouterr().err)
+    assert not detail['ok'] and 'storage.toml' in detail['error'] and 'scheduler.toml' in detail['error']

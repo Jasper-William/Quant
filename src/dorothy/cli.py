@@ -45,8 +45,8 @@ def parser():
 
 def main():
     args=parser().parse_args()
-    s=Settings(load_secrets=args.command != "factor")
     try:
+        s=Settings(load_secrets=args.command != "factor")
         if args.command=='factor':
             from .factors.cli import run
             output=run(s,args)

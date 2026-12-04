@@ -26,3 +26,11 @@ Phase 5：launchd API 的真实HTTP测试完成：health=200、未认证行情=4
 ## 2026-12-03 FRED后续验收
 
 用户提供密钥后，已保存至权限600的.env且未进入Git。首次发现既有代理TLS故障及全历史版本日期超过FRED JSON的2000上限；改为FRED独立直连并限定五年版本范围后，六序列7300条版本记录真实入库。重复采集后行数不变、主键无重复，版本与原始引用复核通过。FRED权限阻塞解除；精确发布时间、宏观API查询与常规覆盖审计尚待实现。33项自动化测试通过。
+
+## 2026-12-04 GitHub同步准备
+
+- 本地起点：main / 7a7398e，共8个提交，未配置remote；README.md与docs/TEST_REPORT.md处于用户删除状态。
+- 已通过GitHub连接器确认Jasper-William/Quant为Private且有push权限。远程main为a416a15cdaf9817912e3e044462ebd9fd1857c30，不包含在本地历史，禁止直接覆盖。
+- 本机Git无可用HTTPS凭据，也未发现可用SSH agent身份；连接器授权不能自动作为本机Git凭据。
+- 本地全部对象审计与33项自动化测试通过；新增工程规范及文档，强化ignore。README按用户任务重新编写，保留docs/TEST_REPORT.md删除状态，不修改业务实现或运行配置。
+- 状态：BLOCKED，未推送、未合并、未重写历史。待明确授权历史整合及完成本机认证后再复审。

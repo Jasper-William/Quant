@@ -34,3 +34,9 @@ Phase 5：launchd API 的真实HTTP测试完成：health=200、未认证行情=4
 - 本机Git无可用HTTPS凭据，也未发现可用SSH agent身份；连接器授权不能自动作为本机Git凭据。
 - 本地全部对象审计与33项自动化测试通过；新增工程规范及文档，强化ignore。README按用户任务重新编写，保留docs/TEST_REPORT.md删除状态，不修改业务实现或运行配置。
 - 状态：BLOCKED，未推送、未合并、未重写历史。待明确授权历史整合及完成本机认证后再复审。
+
+## 2026-12-04 GitHub Integration Recovery
+
+用户完成本机认证并明确授权保留双方历史的合并。已fetch远程main，确认远程4个提交、本地9个提交、无共同祖先；使用普通双父merge连接两条历史，未改写原提交。README的add/add冲突合并保留远程规划及本地操作和安全说明。
+
+本次为版本管理任务，不开发业务功能、不改运行配置、不停止服务。主工作区docs/GITHUB_SYNC_REPORT.md和docs/TEST_REPORT.md的已有删除不纳入合并提交，继续保留用户状态。此前BLOCKED记录为历史情况；本次详细审计与测试结果见GITHUB_INTEGRATION_RECOVERY.md。最终远程一致性在推送后核对，交付以实际远程main SHA为准。

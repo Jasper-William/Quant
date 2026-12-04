@@ -50,6 +50,8 @@ def parser():
     futures.add_parser('discover',help='发现 Binance Vision 官方归档覆盖')
     from .gold.cli import add_gold_parser
     add_gold_parser(sub)
+    from .quant.cli import add_parser as add_quant
+    add_quant(sub)
     from .research.cli import add_parser as add_research
     add_research(sub)
     from .factors.cli import add_parser
@@ -59,8 +61,11 @@ def parser():
 def main():
     args=parser().parse_args()
     try:
-        s=Settings(load_secrets=args.command not in ("factor", "research"))
-        if args.command=='research':
+        s=Settings(load_secrets=args.command not in ("factor", "research", "quant"))
+        if args.command=='quant':
+            from .quant.cli import dispatch
+            output=dispatch(s,args)
+        elif args.command=='research':
             from .research.cli import dispatch
             output=dispatch(s,args)
         elif args.command=='factor':

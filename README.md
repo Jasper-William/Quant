@@ -3,19 +3,19 @@
 **个人金融数据基础设施与量化研究平台**
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-3.0.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+![Version](https://img.shields.io/badge/version-4.0.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V3.0 Research（研究分支） |
+| 当前工程版本 | V4.0 Quant（独立验收分支） |
 | 最近验收日期 | 2026-12-04（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT 现货、BTCUSDT 永续归档、XAU/USD、美国宏观经济数据 |
 | 当前阶段 | CORE 修复已验证，V1.2 黄金数据部分可用，V2.0 本机 Terminal 已隔离验证 |
 | 交易模式 | 研究用途，尚无模拟交易或实盘执行功能 |
-| 自动化测试 | 104 passed，1 条既有上游弃用警告 |
+| 自动化测试 | 114 passed，1 条既有上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 
@@ -304,6 +304,8 @@ V3 的 Funding 双口径预注册、因果市场状态和数据使用登记已�
 - 经验证后加入 Paper Trading，使用模拟资金而非真实账户。
 
 验收：能从固定数据快照复现完整回测及风险报告，并区分样本内、样本外与模拟交易结果。任何实盘能力均需独立设计、安全审查及明确授权。
+
+V4 的本机现货历史回放、成本、风险、绩效归因及公开报价模拟步骤已验证。研究报告包含固定结果和限制，实盘与生产自动部署另行授权。详见 [Research 与 Quant 集中验收](docs/RESEARCH_QUANT_REPORT.md)。
 
 ### V5.0 — DOROTHY AGENT
 

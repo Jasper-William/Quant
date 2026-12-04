@@ -1,0 +1,36 @@
+version = "1.0.0"
+experiment = "Fixed BTC/USDT daily historical execution smoke test; all observed windows are exploratory."
+initial_cash = "10000"
+start = 2021-12-03
+end = 2026-12-02
+test_start = 2025-12-02
+cost_scales = ["0.5", "1", "2"]
+frequency_counterfactual = 7
+
+[strategy]
+fast = 20
+slow = 60
+momentum_window = 20
+mean_window = 20
+entry_z = 1.0
+exit_z = 0.0
+
+[cost]
+buy_fee_bps = "10"
+sell_fee_bps = "10"
+buy_slippage_bps = "5"
+sell_slippage_bps = "5"
+quantity_step = "0.00001"
+price_tick = "0.01"
+min_notional = "10"
+delay_seconds = 0
+source = "research_assumption"
+
+[risk]
+max_position = "1"
+max_drawdown = "1"
+max_order_fraction = "1"
+turnover_budget = "200"
+daily_loss = "1"
+cost_budget = "1"
+rebalance_threshold = "0.01"

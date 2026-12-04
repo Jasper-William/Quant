@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from itertools import takewhile
 import json
 import os
@@ -36,6 +36,8 @@ def require_sha(value):
 
 def load_silver(s, interval, start, end, as_of):
     """Read tracked partitions under the caller's writer lock using a read-only database."""
+    start = start.isoformat() if isinstance(start,date) else start
+    end = end.isoformat() if isinstance(end,date) else end
     with closing(sqlite3.connect((s.storage / 'metadata/core.sqlite').as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
         records = db.execute(

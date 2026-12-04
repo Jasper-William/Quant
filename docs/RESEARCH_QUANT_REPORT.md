@@ -17,7 +17,7 @@
 
 ## V3 预注册 Funding 实验
 
-经济假设是较高的 BTCUSDT 永续正资金费率反映多头拥挤，可能对应较低的后续 BTC/USDT 现货收益。(x_m) 是月内已核实资金结算分数的算术均值 (\frac{1}{n_m}\sum_j f_{m,j})。信号可用之后，取严格晚于该时刻的首个现货日线开盘作为分母，以第 (h) 个连续交易日收盘为分子减 1，(h=1,5,20)。有缺柱、跨段标签或回退到更老月份时排除。训练、验证和历史检验依次切分，边界为 2024-12-02、2025-12-02 UTC。训练分位阈值固定用于其他段。Rank IC 使用一阶 Bartlett/HAC 双侧检验，三预测期 Holm 校正，主要检验为 20 日。独立新样本成功标准先固定为至少 8 个有效释放、负 Rank IC、校正后 p ≤ 0.05，且验证和检验方向一致。成本场景是每边 5、10、25 bps，均属假设。
+经济假设是较高的 BTCUSDT 永续正资金费率反映多头拥挤，可能对应较低的后续 BTC/USDT 现货收益。`x_m = sum(f[m, j]) / n_m` 是月内已核实资金结算费率的算术均值。信号可用之后，取严格晚于该时刻的首个现货日线开盘作为分母，以第 `h` 个连续交易日收盘为分子减 1，`h = 1, 5, 20`。有缺柱、跨段标签或回退到更老月份时排除。训练、验证和历史检验依次切分，边界为 2024-12-02、2025-12-02 UTC。训练分位阈值固定用于其他段。Rank IC 使用一阶 Bartlett/HAC 双侧检验，三预测期 Holm 校正，主要检验为 20 日。独立新样本成功标准先固定为至少 8 个有效释放、负 Rank IC、校正后 p ≤ 0.05，且验证和检验方向一致。成本场景是每边 5、10、25 bps，均属假设。
 
 现货快照 `2dd85054ed1b209bf735fca481050f659c819cb96834a54da07b17aed3256b57` 含 2021-12-03 至 2026-12-02 UTC 的 1,826 根。Funding 快照 `d5346ed9af9204a363f8d0d1256817fe83ca3de1fa80b53153db221a7fee8082` 含 2021-12 至 2026-11 的 60 个 SHA256 验证月包、5,478 条事件。数据源为 Binance Vision，派生研究统计采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)。[Vision 条款](https://github.com/binance/binance-public-data/blob/master/TERMS_AND_CONDITIONS.md)。
 
@@ -97,6 +97,6 @@ Muse 的 A/B/C 旧实验缺少原始参数、交易单、费用和快照，精�
 
 ## 发布检查和用户决策
 
-V3 [PR #6](https://github.com/Jasper-William/Quant/pull/6) 的提交 `0101ed7` 已通过 [CI](https://github.com/Jasper-William/Quant/actions/runs/47306711013)，104 项本地测试。V4 本地 115 项通过，0 失败、0 跳过，保留 1 条既有 Starlette/httpx 弃用警告。V4 远端运行待核对后回填。用户原工作区的文档删除继续保留。
+V3 [PR #6](https://github.com/Jasper-William/Quant/pull/6) 的提交 `0101ed7` 已通过 [CI](https://github.com/Jasper-William/Quant/actions/runs/47306711013)，104 项本地测试。V4 本地 115 项通过，0 失败、0 跳过，保留 1 条既有 Starlette/httpx 弃用警告。V4 [PR #7](https://github.com/Jasper-William/Quant/pull/7) 的功能提交 `9dbfb52` 已通过 GitHub Actions 测试、Terminal 浏览器验收和锁定依赖审计。 [PR CI](https://github.com/Jasper-William/Quant/actions/runs/47308366825) · [分支 CI](https://github.com/Jasper-William/Quant/actions/runs/47308355701)。用户原工作区的文档删除继续保留。
 
-需要集中决策的事项为独立加密备份目标、FileVault 及重启维护窗口、生产进程恢复测试与版本切换、各依赖 PR 正式合并。Muse 的原清单及 A/B/C 凭据应以原文件或可校验导出补齐。Funding 严格新数据、OI 可见性、FRED 精确发布日期仍需可靠证据。黄金自动采集许可继续独立处理。
+需要集中决策的事项为独立加密备份目标、FileVault 及重启维护窗口、生产进程恢复测试与版本切换、各依赖 PR 正式合并。Muse 的原清单及 A/B/C 实验原始材料应以原文件或可校验导出补齐。Funding 严格新数据、OI 可见性、FRED 精确发布日期仍需可靠证据。黄金自动采集许可继续独立处理。

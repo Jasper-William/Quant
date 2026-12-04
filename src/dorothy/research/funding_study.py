@@ -1,5 +1,7 @@
 from collections import Counter
 from datetime import datetime, timedelta
+from math import isfinite
+from typing import NamedTuple
 import json
 import tomllib
 
@@ -46,6 +48,22 @@ def register(settings,spec,market_id,funding_id):
     return item
 
 
+class Settlement(NamedTuple):
+    timestamp: datetime
+    interval_hours: int
+    rate: float
+
+
+def settlement(record):
+    # Frozen capture schema is timestamp, reported hours, then fractional rate.
+    timestamp,hours,rate = record
+    stamp=datetime.fromisoformat(timestamp)
+    if (stamp.utcoffset()!=UTC.utcoffset(None) or type(hours) is not int or hours<=0
+            or isinstance(rate,bool) or not isfinite(rate) or abs(rate)>=1):
+        raise ValueError('Funding 快照的结算记录格式无效')
+    return Settlement(stamp,hours,rate)
+
+
 def release_signals(data,spec,mode):
     if mode not in ('local_observed','archive_estimate'):
         raise ValueError('Funding 时点模式无效')
@@ -54,8 +72,9 @@ def release_signals(data,spec,mode):
         period = datetime.fromisoformat(month['month']).replace(tzinfo=UTC)
         finish = next_month(period.date())
         release_floor = datetime.combine(finish,datetime.min.time(),UTC)
-        events = month['events']
-        stamps = [datetime.fromisoformat(event[0]) for event in events]
+        events = [settlement(item) for item in month['events']]
+        stamps = [event.timestamp for event in events]
+        margin = timedelta(milliseconds=spec.get('settlement_timestamp_tolerance_ms',1000))
         if len(events)<spec['min_events_per_month'] or len(set(stamps))!=len(events):
             rejected['insufficient_or_duplicate_events'] += 1
             continue
@@ -63,19 +82,19 @@ def release_signals(data,spec,mode):
                 any(not period<=stamp<release_floor for stamp in stamps)):
             rejected['timestamps_outside_month'] += 1
             continue
-        if (stamps[0]-period>=timedelta(hours=events[0][2])
-                or release_floor-stamps[-1]>timedelta(hours=events[-1][2]) or
-                any(current-previous>timedelta(hours=max(prev_event[2],curr_event[2]))
+        if (stamps[0]-period>=timedelta(hours=events[0].interval_hours)-margin
+                or release_floor-stamps[-1]>timedelta(hours=events[-1].interval_hours)+margin or
+                any(current-previous>timedelta(hours=max(prev_event.interval_hours,curr_event.interval_hours))+margin
                     for previous,current,prev_event,curr_event in zip(stamps,stamps[1:],events,events[1:]))):
             rejected['missing_reported_settlement'] += 1
             continue
         if mode=='local_observed':
             available = datetime.fromisoformat(month['captured_at'])
         else:
-            first_evidence = max(datetime.fromisoformat(month[key]) for key in ('zip_modified','checksum_modified'))
+            first_evidence = max(datetime.fromisoformat(month[key]) for key in ('object_last_modified','checksum_last_modified'))
             available = max(release_floor,first_evidence)+timedelta(hours=spec['archive_safety_hours'])
         signals.append(dict(month=month['month'], available=available,
-                            signal=float(np.mean([event[1] for event in events])),event_count=len(events)))
+                            signal=float(np.mean([event.rate for event in events])),event_count=len(events)))
     return signals,dict(rejected)
 
 

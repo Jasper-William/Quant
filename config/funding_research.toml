@@ -1,4 +1,6 @@
-version = "1.0.0"
+version = "1.0.1"
+supersedes = "c89579b493a5e9551d577d36348fc9ad6f19721729aa9b72675f949bd7b6ac09"
+settlement_timestamp_tolerance_ms = 1000
 hypothesis = "High recent positive perpetual funding reflects crowded long positioning and predicts a lower subsequent BTC/USDT spot return."
 signal = "Arithmetic mean of the reported settlement funding fractions in each complete UTC archive month."
 estimand = "Spearman association between archive-month mean funding and contiguous UTC close/open forward spot returns."

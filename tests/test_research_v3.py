@@ -42,9 +42,9 @@ def test_regime_resets_at_gap_and_detects_both_volatility_states():
 
 
 def month(close='2024-02-01T00:00:00+00:00'):
-    return dict(month='2024-01-01',zip_modified=close,checksum_modified='2024-02-02T06:00:00+00:00',
+    return dict(month='2024-01-01',object_last_modified=close,checksum_last_modified='2024-02-02T06:00:00+00:00',
                 captured_at='2026-12-04T08:00:00+00:00',
-                events=[[(ZERO+timedelta(hours=8*i)).isoformat(),.0001,8] for i in range(31*3)])
+                events=[[(ZERO+timedelta(hours=8*i)).isoformat(),8,.0001] for i in range(31*3)])
 
 
 def test_funding_availability_cannot_treat_settlement_time_as_knowledge():
@@ -53,6 +53,7 @@ def test_funding_availability_cannot_treat_settlement_time_as_knowledge():
     old,rejected=release_signals(data,spec,'archive_estimate')
     strict,_=release_signals(data,spec,'local_observed')
     assert not rejected
+    assert old[0]['signal']==pytest.approx(.0001)
     assert old[0]['available']==datetime(2024,2,4,6,tzinfo=UTC)
     assert strict[0]['available']==datetime(2026,12,4,8,tzinfo=UTC)
     assert label_signals(strict,price_rows(list(range(100,220))),ZERO,ZERO+timedelta(days=110),1)==[]
@@ -81,3 +82,11 @@ def test_reused_derivative_and_spot_windows_cannot_claim_fresh_oos(settings):
     with pytest.raises(ValueError,match='探索'):
         add_usage(settings,SPOT,'binance','1d','2021-01-01T00:00:00+00:00',
                   '2021-11-01T00:00:00+00:00','c'*64,'independent_candidate','unknown external views')
+
+
+
+def test_provider_fraction_and_interval_cannot_be_swapped():
+    from dorothy.research.funding_study import settlement
+    with pytest.raises(ValueError,match='格式'):
+        settlement([ZERO.isoformat(),0.0001,8])
+    assert settlement([ZERO.isoformat(),8,-0.0001]).rate==-0.0001

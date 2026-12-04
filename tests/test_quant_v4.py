@@ -151,3 +151,19 @@ def test_simulated_orders_distinguish_rejection_partial_and_fill():
     restricted=Book(50,replace(COST,min_notional=D(500)))
     assert restricted.apply(T+timedelta(seconds=2),10,decision) is None
     assert restricted.orders[0]['status']=='REJECTED' and not restricted.trades
+
+
+
+def test_paper_later_close_decision_reuses_existing_cash_and_position():
+    first=dict(available_at=T.isoformat(),expires_at=(T+timedelta(days=1)).isoformat(),target=1,reason='entry')
+    later=dict(available_at=(T+timedelta(days=1)).isoformat(),
+               expires_at=(T+timedelta(days=2)).isoformat(),target=0,reason='exit')
+    manifest=dict(initial_cash='1000',parameters=dict(buy_fee_bps=0,sell_fee_bps=0,
+        buy_slippage_bps=0,sell_slippage_bps=0,quantity_step='1',price_tick='1',min_notional='1'),
+        risk={},expires_at=first['expires_at'],decision=first)
+    start=dict(received_at=(T+timedelta(seconds=2)).isoformat(),bid='100',ask='100',bid_qty='100',ask_qty='100')
+    end=start | dict(received_at=(T+timedelta(days=1,seconds=2)).isoformat(),bid='120',ask='120')
+    result=simulate(manifest,[start,end],[first,later])
+    assert result['cash']=='1200' and result['quantity']=='0'
+    assert [trade['side'] for trade in result['trades']]==['BUY','SELL']
+    assert result['trades'][1]['signal_available_at']==later['available_at']

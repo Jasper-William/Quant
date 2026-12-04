@@ -71,7 +71,7 @@ Muse 的 A/B/C 旧实验缺少原始参数、交易单、费用和快照，精�
 
 ### 历史回放之后的实时模拟
 
-历史逐笔对账通过后，以同一模拟账簿用 Binance 公开 BTCUSDT Bid/Ask 和顶层数量做三次本机实测。观察到三次报价和一笔模拟成交；重复读取保存事件重放到相同模拟余额。默认决策有效期 24 小时，每次执行仅进行一次公开报价读取，使用本机收取时间和顶层数量约束。生产部署、持续在线运行、交易账户与订单写入均未授权或未实施。报价不承诺现实可实现成交。 [Binance 公共行情说明](https://developers.binance.com/en/docs/products/spot/rest-api)。
+历史逐笔对账通过后，以同一模拟账簿用 Binance 公开 BTCUSDT Bid/Ask 和顶层数量做三次本机实测。观察到三次报价和一笔模拟成交；重复读取保存事件重放到相同模拟余额。默认决策有效期 24 小时，后续已结束日线可在同一会话登记新信号并保留现金和持仓，跨日续跑有隔离测试。每次执行仅进行一次公开报价读取，使用本机收取时间和顶层数量约束。生产部署、持续在线运行、交易账户与订单写入均未授权或未实施。报价不承诺现实可实现成交。 [Binance 公共行情说明](https://developers.binance.com/en/docs/products/spot/rest-api)。
 
 ### 复现入口
 
@@ -89,6 +89,7 @@ Muse 的 A/B/C 旧实验缺少原始参数、交易单、费用和快照，精�
 ./scripts/dorothy quant inspect <回测ID> --ledger
 ./scripts/dorothy quant paper-arm --backtest <已对账ID> --market <近期行情快照> --factor <近期因子快照> --strategy buy_hold
 ./scripts/dorothy quant paper-step <本机会话ID>
+./scripts/dorothy quant paper-refresh <本机会话ID> --market <新行情快照> --factor <新因子快照>
 ./scripts/dorothy quant paper-status <本机会话ID>
 ```
 
@@ -96,6 +97,6 @@ Muse 的 A/B/C 旧实验缺少原始参数、交易单、费用和快照，精�
 
 ## 发布检查和用户决策
 
-V3 [PR #6](https://github.com/Jasper-William/Quant/pull/6) 的提交 `0101ed7` 已通过 [CI](https://github.com/Jasper-William/Quant/actions/runs/47306711013)，104 项本地测试。V4 本地 114 项通过，0 失败、0 跳过，保留 1 条既有 Starlette/httpx 弃用警告。V4 远端运行待核对后回填。用户原工作区的文档删除继续保留。
+V3 [PR #6](https://github.com/Jasper-William/Quant/pull/6) 的提交 `0101ed7` 已通过 [CI](https://github.com/Jasper-William/Quant/actions/runs/47306711013)，104 项本地测试。V4 本地 115 项通过，0 失败、0 跳过，保留 1 条既有 Starlette/httpx 弃用警告。V4 远端运行待核对后回填。用户原工作区的文档删除继续保留。
 
 需要集中决策的事项为独立加密备份目标、FileVault 及重启维护窗口、生产进程恢复测试与版本切换、各依赖 PR 正式合并。Muse 的原清单及 A/B/C 凭据应以原文件或可校验导出补齐。Funding 严格新数据、OI 可见性、FRED 精确发布日期仍需可靠证据。黄金自动采集许可继续独立处理。

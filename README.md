@@ -15,7 +15,7 @@ Personal Financial Data Infrastructure & Quantitative Research Platform
 | 研究对象 | BTC/USDT 现货、BTCUSDT 永续归档、XAU/USD、美国宏观经济数据 |
 | 当前阶段 | CORE 修复已验证，V1.2 黄金数据部分可用，V2.0 本机 Terminal 已隔离验证 |
 | 交易模式 | 研究用途，尚无模拟交易或实盘执行功能 |
-| 自动化测试 | 114 passed，1 条既有上游弃用警告 |
+| 自动化测试 | 115 passed，1 条既有上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 

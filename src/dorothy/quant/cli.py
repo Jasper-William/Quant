@@ -12,6 +12,10 @@ def add_parser(root):
     paper=sub.add_parser('paper-arm')
     for name in ('backtest','market','factor','strategy'):
         paper.add_argument('--'+name,required=True)
+    refreshed=sub.add_parser('paper-refresh')
+    refreshed.add_argument('id')
+    refreshed.add_argument('--market',required=True)
+    refreshed.add_argument('--factor',required=True)
     for action in ('paper-step','paper-status'):
         command=sub.add_parser(action)
         command.add_argument('id')
@@ -33,7 +37,9 @@ def dispatch(settings,args):
     if args.action=='inspect':
         result=read_result(settings,args.id)
         return result if args.ledger else overview(result)
-    from .paper import arm,status,step
+    from .paper import arm,refresh,status,step
     if args.action=='paper-arm':
         return arm(settings,args.backtest,args.market,args.factor,args.strategy)
+    if args.action=='paper-refresh':
+        return refresh(settings,args.id,args.market,args.factor)
     return step(settings,args.id) if args.action=='paper-step' else status(settings,args.id)

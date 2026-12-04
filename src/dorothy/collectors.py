@@ -21,9 +21,15 @@ class Fetcher:
     def __init__(self, s, source):
         self.s, self.source = s, source
         self.last = 0.0
+        self.deadline = None
         direct=s.config[source].get('proxy_mode')=='direct'
         self.client = httpx.Client(timeout=30, follow_redirects=False, trust_env=not direct, proxy=None if direct else s.secret('HTTPS_PROXY') or None, headers={'User-Agent':'DOROTHY-CORE/1.0 personal-research'})
     def close(self): self.client.close()
+    def pause(self, seconds):
+        if self.deadline is not None and time.monotonic() + seconds >= self.deadline:
+            raise Blocked('采集时间预算已用完，保留已完成分区')
+        time.sleep(seconds)
+
     def get(self, url, params=None):
         key = 'network_retry_after:' + self.source
         with self.s.db() as db:
@@ -31,10 +37,13 @@ class Fetcher:
         if deferred and time.time() < float(deferred[0]):
             raise Blocked('数据源要求等待 Retry-After，采集已暂停')
         for attempt in range(4):
-            time.sleep(max(0, self.s.config[self.source]['request_seconds'] - (time.monotonic()-self.last)))
+            self.pause(max(0, self.s.config[self.source]['request_seconds'] - (time.monotonic()-self.last)))
             self.last = time.monotonic()
             try:
-                with self.client.stream('GET', url, params=params) as response:
+                timeout = min(30, self.deadline-time.monotonic()) if self.deadline is not None else 30
+                if timeout <= 0:
+                    raise Blocked('采集时间预算已用完，保留已完成分区')
+                with self.client.stream('GET', url, params=params, timeout=timeout) as response:
                     if response.status_code == 404: raise NoData('源文件不存在，保留为待复核区间')
                     if response.status_code in (401,403,451): raise Blocked('数据源拒绝访问，需要检查权限或地区可用性')
                     if response.status_code in (418, 429) or response.status_code >= 500:
@@ -49,18 +58,20 @@ class Fetcher:
                                 db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
                                            (key, str(time.time() + max(delay, 60))))
                             raise Blocked('数据源要求等待 Retry-After，采集已暂停')
-                        time.sleep(max(2**attempt, delay))
+                        self.pause(max(2**attempt, delay))
                         continue
                     response.raise_for_status()
                     content = bytearray()
                     for chunk in response.iter_bytes():
+                        if self.deadline is not None and time.monotonic() >= self.deadline:
+                            raise Blocked('采集时间预算已用完，保留已完成分区')
                         content.extend(chunk)
                         if len(content)>self.s.config['storage']['max_download_bytes']: raise ValueError('下载文件超过资源限制')
                     with self.s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('network:'+self.source,json.dumps({'status':'last_request_succeeded','timestamp':now()})))
                     return bytes(content)
             except (httpx.TimeoutException, httpx.NetworkError):
                 if attempt == 3: raise Blocked('网络连接失败，任务可重试') from None
-                time.sleep(2**attempt)
+                self.pause(2**attempt)
         raise Blocked('数据源持续限流或服务故障')
 
 def base(source, interval, start, raw, quote='trade'):

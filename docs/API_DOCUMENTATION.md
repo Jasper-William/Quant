@@ -23,3 +23,8 @@ print(r.json())
 ```
 
 V1 无写接口、无 CORS 开放、无代理转发、无自定义 SQL；单一只读 Token，尚无多用户权限管理。/openapi.json 是经认证的标准 OpenAPI，/docs 返回入口说明。未绑定域名，未启用 Tailscale，未监听公网。
+
+
+## V1.1.1 研究接口
+
+受保护新增接口包括 `/data/futures/funding`、`/data/futures/open-interest`、`/data/macro`、`/data/macro/series`、`/data/gold`、`/research/factors`、`/research/experiments` 和 `/research/datasets`。列表提供返回时间边界、数量及分页信息。合约默认严格按时点过滤，`mode=historical` 仅供查看档案。宏观默认严格查询，`daily_estimates=true` 允许保守日频估算，`mode=archive` 查询全部存档版本。日期范围与行数沿用本机资源限制。

@@ -15,15 +15,15 @@ def resources(s):
 
 def status(s):
     from .storage import coverage
-    with s.db() as db:
+    with s.read_db() as db:
         jobs=[dict(r) for r in db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT 100')]
         heartbeat=db.execute("SELECT value FROM state WHERE key='scheduler_heartbeat'").fetchone()
     completed=[j for j in jobs if j['status'] in ('SUCCESS','FAILED')]
     for j in jobs:
         j['duration_seconds']=(datetime.fromisoformat(j['finished'])-datetime.fromisoformat(j['started'])).total_seconds() if j['finished'] else None
-    with s.db() as db: quality=db.execute("SELECT value FROM state WHERE key='last_audit'").fetchone()
+    with s.read_db() as db: quality=db.execute("SELECT value FROM state WHERE key='last_audit'").fetchone()
     import json
-    with s.db() as db: network={r['key'].split(':',1)[1]:json.loads(r['value']) for r in db.execute("SELECT key,value FROM state WHERE key LIKE 'network:%'")}
+    with s.read_db() as db: network={r['key'].split(':',1)[1]:json.loads(r['value']) for r in db.execute("SELECT key,value FROM state WHERE key LIKE 'network:%'")}
     quality=json.loads(quality[0]) if quality else None
     service='STOPPED'; latency=None
     started=time.monotonic()

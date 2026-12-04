@@ -6,11 +6,14 @@ from .core import Settings, setup_logs, UTC
 
 def parser():
     p=argparse.ArgumentParser(prog='dorothy',description='DOROTHY CORE 本地数据基础设施')
+    from . import __version__
+    p.add_argument('--version', action='version', version=__version__)
     sub=p.add_subparsers(dest='command',required=True)
+    sub.add_parser('scheduler-task').add_argument('task')
     for name,help_ in [('init','初始化本地目录与随机密钥'),('status','查看资源、任务及数据状态'),('doctor','检测资源及配置'),('start','加载用户级 LaunchAgent（登录后运行）'),('stop','卸载本项目后台服务'),('restart','重启本项目后台服务'),('serve','前台启动本地 API'),('scheduler','前台运行调度器'),('logs','查看最近日志'),('report','生成系统报告'),('gold','计算基础波动率示例'),('launchd','生成用户级服务配置，不安装')]:
         sub.add_parser(name,help=help_)
     data=sub.add_parser('data',help='数据源、采集和质量检查').add_subparsers(dest='action',required=True)
-    for name in ('sources','validate','coverage'): data.add_parser(name,help={'sources':'列出数据源和权限','validate':'检查校验值、重复及缺口','coverage':'查看已入库覆盖范围'}[name])
+    for name in ('sources','validate','coverage','recover'): data.add_parser(name,help={'sources':'列出数据源和权限','validate':'检查校验值、重复及缺口','coverage':'查看已入库覆盖范围','recover':'恢复有写入日志的分区'}[name])
     macro=data.add_parser('macro',help='按 UTC as-of 查询本地 FRED 可用版本')
     macro.add_argument('--series',required=True)
     macro.add_argument('--as-of',type=datetime.fromisoformat,required=True)
@@ -32,13 +35,19 @@ def parser():
     v=b.add_parser('verify',help='校验备份文件与 SQLite'); v.add_argument('path')
     r=b.add_parser('restore',help='恢复到全新目录，拒绝覆盖'); r.add_argument('path'); r.add_argument('target')
     futures=sub.add_parser('futures',help='Binance BTC/USDT 永续合约只读采集').add_subparsers(dest='action',required=True)
-    for mode in ('backfill', 'sync'):
+    for mode in ('backfill', 'archive-update', 'sync'):
         task=futures.add_parser(mode)
         task.add_argument('--start',type=date.fromisoformat)
         task.add_argument('--end',type=date.fromisoformat)
-        if mode=='backfill':
+        task.add_argument('--max-days',type=int)
+        task.add_argument('--budget-seconds',type=float)
+        if mode!='sync':
             task.add_argument('--force',action='store_true')
-    futures.add_parser('validate',help='校验已发布合约分区、原始引用及覆盖')
+    validation = futures.add_parser('validate',help='校验已发布合约分区、原始引用及覆盖')
+    validation.add_argument('--start',type=date.fromisoformat)
+    validation.add_argument('--end',type=date.fromisoformat)
+    validation.add_argument('--kind',choices=('funding','oi_archive','oi_history','oi_snapshot'))
+    futures.add_parser('discover',help='发现 Binance Vision 官方归档覆盖')
     from .factors.cli import add_parser
     add_parser(sub)
     return p
@@ -64,9 +73,12 @@ def main():
                     from .core import atomic_bytes
                     atomic_bytes(s.home/'logs/system-report.json',json.dumps(output,default=str).encode())
             elif args.command=='data':
-                from .storage import coverage,audit
-                if args.action=='sources': output=[{'source':'binance','status':'READY'},{'source':'dukascopy','status':'READY' if s.config['dukascopy'].get('automation_authorized') else 'BLOCKED: 需要供应商自动采集书面许可'},{'source':'fred','status':'READY' if s.secret('FRED_API_KEY') else 'BLOCKED: 缺少 FRED_API_KEY'}]
-                elif args.action=='coverage': output=coverage(s)
+                from .coverage import inventory, quality_status, sources
+                if args.action=='sources': output=sources(s)
+                elif args.action=='coverage': output=inventory(s)
+                elif args.action=='recover':
+                    from .storage import recover
+                    output=recover(s)
                 elif args.action=='macro':
                     from .macro import query_macro
                     output=query_macro(s,args.series,args.as_of,args.daily_estimates)
@@ -75,7 +87,7 @@ def main():
                     output=reprocess_duka(s,args.day,args.interval)
                 elif args.action=='validate':
                     from .core import lock
-                    with lock(s): output=audit(s)
+                    with lock(s): output=quality_status(s)
                     with s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('last_audit',json.dumps(output)))
                 else:
                     from .pipeline import sync
@@ -87,12 +99,16 @@ def main():
             elif args.command=='futures':
                 from .funding import collect, validate
                 if args.action=='validate':
-                    output=validate(s)
+                    output=validate(s,args.start,args.end,args.kind)
+                elif args.action=='discover':
+                    from .archive_catalog import discover
+                    output=discover(s)
                 else:
                     today=datetime.now(UTC).date()
                     default=today if args.action=='sync' else today-timedelta(days=1)
                     output=collect(s,args.start or default,args.end or default,args.action,
-                                   force=getattr(args,'force',False))
+                                   force=getattr(args,'force',False),max_days=args.max_days,
+                                   budget_seconds=args.budget_seconds)
             elif args.command=='backup':
                 from .backup import create,verify,restore_copy,prune
                 if args.action=='prune': output=prune(s,args.confirm_delete)
@@ -109,6 +125,9 @@ def main():
                 if not s.secret('DOROTHY_API_TOKEN'): raise RuntimeError('缺少 API 密钥')
                 uvicorn.run(create_app(s),host='127.0.0.1',port=s.system['port'],workers=1,access_log=False)
                 return
+            elif args.command=='scheduler-task':
+                from .scheduler import run_task
+                run_task(s,args.task); return
             elif args.command=='scheduler':
                 from .scheduler import run
                 run(s); return

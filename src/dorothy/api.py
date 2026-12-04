@@ -1,19 +1,20 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from collections import deque
 import hmac
 import time
 from fastapi import FastAPI, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from .core import Settings
-from .models import ASSETS
-from .storage import coverage, query, audit
+from . import __version__
+from .core import Settings, UTC
+from .coverage import inventory, macro_audit, sources as listed_sources
+from .storage import query
 from .monitor import resources, status
 
 
 def create_app(settings=None):
     s=settings or Settings()
-    app=FastAPI(title='DOROTHY CORE',version='1.0.0',docs_url=None,redoc_url=None,openapi_url=None)
+    app=FastAPI(title='DOROTHY CORE',version=__version__,docs_url=None,redoc_url=None,openapi_url=None)
     calls=deque()
     async def auth(authorization: str=Header(default='')):
         token=s.secret('DOROTHY_API_TOKEN')
@@ -30,7 +31,7 @@ def create_app(settings=None):
     async def unexpected_error(request, exc): return JSONResponse(status_code=500,content={'ok':False,'error':'内部错误，请检查本地日志'})
     def result(data): return {'ok':True,'data':data}
     @app.get('/health')
-    def health(): return result({'status':'ok','version':'1.0.0'})
+    def health(): return result({'status':'ok','version':__version__, 'api_contract':'1'})
     @app.get('/openapi.json',dependencies=[Depends(auth)])
     def schema(): return app.openapi()
     @app.get('/docs',dependencies=[Depends(auth)])
@@ -40,16 +41,16 @@ def create_app(settings=None):
     @app.get('/system/resources',dependencies=[Depends(auth)])
     def system_resources(): return result(resources(s))
     @app.get('/data/sources',dependencies=[Depends(auth)])
-    def sources(): return result([{'source':n,'enabled':(bool(s.secret('FRED_API_KEY')) if n=='fred' else s.config['dukascopy'].get('automation_authorized',False) if n=='dukascopy' else True)} for n in ('binance','dukascopy','fred')])
+    def sources(): return result(listed_sources(s))
     @app.get('/data/assets',dependencies=[Depends(auth)])
     def assets():
         import json
-        with s.db() as db: return result([json.loads(r['metadata']) for r in db.execute('SELECT metadata FROM assets ORDER BY instrument_id')])
+        with s.read_db() as db: return result([json.loads(r['metadata']) for r in db.execute('SELECT metadata FROM assets ORDER BY instrument_id')])
     @app.get('/data/coverage',dependencies=[Depends(auth)])
-    def data_coverage(): return result(coverage(s))
+    def data_coverage(): return result(inventory(s))
     @app.get('/data/quality',dependencies=[Depends(auth)])
     def quality():
-        with s.db() as db: row=db.execute("SELECT value FROM state WHERE key='last_audit'").fetchone()
+        with s.read_db() as db: row=db.execute("SELECT value FROM state WHERE key='last_audit'").fetchone()
         import json
         return result(json.loads(row[0]) if row else {'status':'NOT_YET_AUDITED'})
     def get_market(instrument_id, interval, start, end, limit, offset, quote_type, latest=False):
@@ -65,5 +66,111 @@ def create_app(settings=None):
     @app.get('/jobs/history',dependencies=[Depends(auth)])
     @app.get('/jobs/status',dependencies=[Depends(auth)])
     def jobs(limit: int=Query(100,ge=1,le=1000),offset: int=Query(0,ge=0,le=100000)):
-        with s.db() as db: return result([dict(r) for r in db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT ? OFFSET ?',(limit,offset))])
+        with s.read_db() as db: return result([dict(r) for r in db.execute('SELECT * FROM jobs ORDER BY id DESC LIMIT ? OFFSET ?',(limit,offset))])
+
+    max_rows = s.system['max_query_rows']
+    max_days = s.system['max_query_days']
+
+    def ranged(start, end, fallback=30):
+        end = end or datetime.now(UTC).date()
+        start = start or end - timedelta(days=min(fallback, max_days))
+        if not 0 <= (end-start).days <= max_days:
+            raise HTTPException(422, '时间范围无效或过大')
+        return start, end
+
+    def page(rows, key, limit, offset, *, source=None):
+        values = rows[offset:offset+limit]
+        return result(values) | dict(meta=dict(
+            status='AVAILABLE' if values else 'NO_DATA', count=len(values), limit=limit, offset=offset,
+            has_more=len(rows) > offset+limit, first=values[0].get(key) if values else None,
+            last=values[-1].get(key) if values else None, source=source,
+        ))
+
+    def contracts(kind, start, end, as_of, mode, limit, offset):
+        from .funding import query_versions
+        start, end = ranged(start,end)
+        if mode not in ('strict','estimated','historical') or (as_of and as_of.utcoffset() != timedelta(0)):
+            raise HTTPException(422, '合约查询模式或 UTC 截止时间无效')
+        rows = query_versions(s,kind,start,end,as_of or datetime.now(UTC),mode)
+        return page(rows,'event_time_utc',limit,offset,source='binance_futures')
+
+    @app.get('/data/futures/funding',dependencies=[Depends(auth)])
+    def funding(start: date|None=None,end: date|None=None,as_of: datetime|None=None,mode: str='strict',
+                limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        return contracts('funding',start,end,as_of,mode,limit,offset)
+
+    @app.get('/data/futures/open-interest',dependencies=[Depends(auth)])
+    def open_interest(channel: str='oi_archive',start: date|None=None,end: date|None=None,
+                      as_of: datetime|None=None,mode: str='strict',
+                      limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        if channel not in ('oi_archive','oi_history','oi_snapshot'):
+            raise HTTPException(422, '持仓量渠道无效')
+        return contracts(channel,start,end,as_of,mode,limit,offset)
+
+    @app.get('/data/macro/series',dependencies=[Depends(auth)])
+    def macro_series():
+        return result(macro_audit(s))
+
+    @app.get('/data/macro',dependencies=[Depends(auth)])
+    def macro(series: str, start: date|None=None,end: date|None=None,as_of: datetime|None=None,
+              daily_estimates: bool=False,mode: str='point_in_time',
+              limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        from .macro import POLICIES, query_macro, with_availability
+        if series not in POLICIES or mode not in ('point_in_time','archive') or (as_of and as_of.utcoffset()!=timedelta(0)):
+            raise HTTPException(422, '宏观序列、模式或 UTC 截止时间无效')
+        start, end = ranged(start,end,365)
+        if mode == 'archive':
+            import polars as pl
+            path = s.storage/'silver'/'fred'/f'{series}.parquet'
+            rows = [with_availability(r) for r in pl.read_parquet(path).to_dicts()] if path.is_file() else []
+        else:
+            rows = query_macro(s,series,as_of or datetime.now(UTC),daily_estimates)
+        values = [r for r in rows if str(start) <= r['observation_date'] <= str(end)]
+        values.sort(key=lambda r: (r['observation_date'],r['realtime_start']),reverse=True)
+        return page(values,'observation_date',limit,offset,source='fred')
+
+    @app.get('/data/gold',dependencies=[Depends(auth)])
+    def gold(interval: str='1h',quote_type: str='bid',start: date|None=None,end: date|None=None,
+             limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        if quote_type not in ('bid','ask') or interval not in ('1m','1h','1d'):
+            raise HTTPException(422, '黄金报价类型或周期无效')
+        if start or end:
+            start,end = ranged(start,end,365)
+        rows = query(s,'DUKASCOPY:XAUUSD',interval,start,end,limit,offset,True,quote_type)
+        return result(rows) | dict(meta=dict(status='HISTORICAL_SAMPLE' if rows else 'NO_DATA',
+                            collection=listed_sources(s)[-1]['status'], source='dukascopy',
+                            first=rows[0]['open_time_utc'] if rows else None,
+                            last=rows[-1]['open_time_utc'] if rows else None,
+                            count=len(rows), limit=limit, offset=offset, has_more=len(rows)==limit))
+
+    @app.get('/research/factors',dependencies=[Depends(auth)])
+    def factors(interval: str='1d',limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        from .factors.config import INTERVALS,load_config,selections
+        from .factors.store import manifests
+        if interval not in INTERVALS:
+            raise HTTPException(422, '因子周期无效')
+        rows = [item.metadata(interval) for item in selections(load_config(s),interval)]
+        return page(rows,'id',limit,offset) | dict(snapshots=[
+            dict(id=entry['id'], rows=entry['rows'],computed_at=entry['computed_at'])
+            for entry in sorted(manifests(s,interval),key=lambda entry: entry['computed_at'],reverse=True)[:20]])
+
+    @app.get('/research/experiments',dependencies=[Depends(auth)])
+    def experiments(id: str|None=None,limit: int=Query(20,ge=1,le=min(20,max_rows)),offset: int=Query(0,ge=0,le=100000)):
+        from .factors.research import EXPERIMENTS,experiment
+        from .factors.store import SHA
+        if id:
+            if not SHA.fullmatch(id):
+                raise HTTPException(422, '实验 ID 无效')
+            if not (s.storage/EXPERIMENTS/f'{id}.json').is_file():
+                return page([],'id',limit,offset)
+            return result(experiment(s,id))
+        paths = sorted((s.storage/EXPERIMENTS).glob('*.json'),key=lambda path: path.stat().st_mtime_ns,reverse=True)
+        records = [dict(id=path.stem) for path in paths if SHA.fullmatch(path.stem)]
+        return page(records,'id',limit,offset)
+
+    @app.get('/research/datasets',dependencies=[Depends(auth)])
+    def datasets(limit: int=Query(100,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):
+        from .factors.datasets import registered
+        return page(registered(s),'start',limit,offset)
+
     return app

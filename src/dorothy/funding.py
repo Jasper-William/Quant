@@ -22,7 +22,10 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SCHEMA = {
     'instrument_id': pl.String, 'source': pl.String, 'source_channel': pl.String,
     'kind': pl.String, 'source_partition': pl.Date, 'event_time_utc': pl.Datetime('us', 'UTC'),
-    'time_semantics': pl.String, 'funding_rate_fraction': pl.Float64,
+    'time_semantics': pl.String, 'source_timestamp': pl.Datetime('us', 'UTC'),
+    'observed_available_at_utc': pl.Datetime('us', 'UTC'), 'estimated_available_at_utc': pl.Datetime('us', 'UTC'),
+    'available_at_utc': pl.Datetime('us', 'UTC'), 'availability_precision': pl.String,
+    'availability_policy_version': pl.String, 'availability_evidence': pl.String, 'quality_status': pl.String, 'funding_rate_fraction': pl.Float64,
     'funding_interval_hours': pl.Int64, 'mark_price_usdt': pl.Float64,
     'open_interest_btc': pl.Float64, 'open_interest_value_usdt': pl.Float64,
     'raw_reference': pl.String, 'ingested_at': pl.String, 'data_version': pl.String,
@@ -51,10 +54,18 @@ def number(value, *, nonnegative=False):
 
 
 def row(kind, channel, stamp, raw, partition=None, **values):
+    received = datetime.now(UTC)
+    known_event = kind != 'oi_archive'
+    observed = received if known_event and stamp <= received else None
     return dict(instrument_id=INSTRUMENT, source=SOURCE, kind=kind, source_channel=channel,
                 source_partition=partition or stamp.date(), event_time_utc=stamp,
-                time_semantics=WINDOWS[kind], raw_reference=raw, ingested_at=now(),
-                data_version='1.0.0', **values)
+                time_semantics=WINDOWS[kind], raw_reference=raw, ingested_at=received.isoformat(),
+                source_timestamp=stamp, observed_available_at_utc=observed,
+                available_at_utc=observed, estimated_available_at_utc=None,
+                availability_precision='local_receipt_upper_bound' if observed else 'unknown',
+                availability_policy_version='1.0.0', availability_evidence='checksummed_local_receipt' if observed else None,
+                quality_status='validated' if known_event else 'time_semantics_unverified',
+                data_version='1.1.0', **values)
 
 
 def typed(rows, day, kind):
@@ -191,21 +202,65 @@ def folder(settings, kind, day):
     return settings.storage / 'silver' / SOURCE / kind / str(day)
 
 
-def read_partition(directory):
-    pointer = directory / 'current.json'
-    if not pointer.is_file():
-        return None, None
-    meta = json.loads(pointer.read_bytes())
-    sha = meta['sha256']
-    if not re.fullmatch('[0-9a-f]{64}', sha):
+def version_frame(directory, sha):
+    if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha):
         raise ValueError('合约分区校验值无效')
     path = directory / (sha + '.parquet')
     if not path.is_file() or digest(path.read_bytes()) != sha:
         raise ValueError('合约分区 Parquet 校验失败')
     frame = pl.read_parquet(path)
-    if frame.schema != SCHEMA or frame.height != meta['rows']:
-        raise ValueError('合约分区记录数或模式异常')
+    for name, dtype in SCHEMA.items():
+        if name not in frame.columns:
+            default = {'source_timestamp': pl.col('event_time_utc'),
+                       'quality_status': pl.lit('legacy_unverified'),
+                       'availability_precision': pl.lit('unknown')}.get(name, pl.lit(None))
+            frame = frame.with_columns(default.cast(dtype).alias(name))
+    if any(frame.schema[name] != dtype for name, dtype in SCHEMA.items()):
+        raise ValueError('合约分区模式异常')
+    return frame.select(*SCHEMA)
+
+
+def read_partition(directory):
+    pointer = directory / 'current.json'
+    if not pointer.is_file():
+        return None, None
+    meta = json.loads(pointer.read_bytes())
+    frame = version_frame(directory, meta['sha256'])
+    if frame.height != meta['rows']:
+        raise ValueError('合约分区记录数异常')
     return meta, frame
+
+
+def query_versions(settings, kind, start, end, as_of=None, mode='strict'):
+    if kind not in KINDS or mode not in ('strict', 'estimated', 'historical'):
+        raise ValueError('合约种类或查询模式无效')
+    if as_of and as_of.utcoffset() != timedelta(0):
+        raise ValueError('合约 as-of 必须为 UTC')
+    if mode != 'historical' and as_of is None:
+        raise ValueError('时点查询需要 as-of')
+    output = {}
+    day = start
+    while day <= end:
+        directory = folder(settings, kind, day)
+        meta, latest = read_partition(directory)
+        if meta:
+            frames = [latest] if mode == 'historical' else (
+                version_frame(directory, sha) for sha in meta.get('versions', [meta['sha256']])
+            )
+            for frame in frames:
+                for row in frame.to_dicts():
+                    stamp = row['event_time_utc']
+                    known = row['observed_available_at_utc']
+                    if mode == 'estimated' and known is None:
+                        known = row['estimated_available_at_utc']
+                    if mode != 'historical' and (known is None or known > as_of or stamp > as_of):
+                        continue
+                    key = (day, stamp) if kind == 'oi_archive' else stamp
+                    prior = output.get(key)
+                    if prior is None or prior['ingested_at'] <= row['ingested_at']:
+                        output[key] = row
+        day += timedelta(days=1)
+    return sorted(output.values(), key=lambda row: row['event_time_utc'])
 
 
 def publish(settings, kind, day, rows, *, archived=False):
@@ -213,7 +268,8 @@ def publish(settings, kind, day, rows, *, archived=False):
     directory = folder(settings, kind, day)
     meta, old = read_partition(directory)
     combined = {} if old is None else {item['event_time_utc']: item for item in old.to_dicts()}
-    fields = [f for f in SCHEMA if f not in ('raw_reference', 'ingested_at')]
+    fields = ['source_channel', 'funding_rate_fraction', 'funding_interval_hours', 'mark_price_usdt',
+              'open_interest_btc', 'open_interest_value_usdt', 'quality_status']
     for item in incoming.to_dicts():
         stamp = item['event_time_utc']
         previous = combined.get(stamp)
@@ -250,19 +306,25 @@ def publish(settings, kind, day, rows, *, archived=False):
     elif digest(version.read_bytes()) != sha:
         raise ValueError('已存在的合约历史版本校验失败')
     atomic_bytes(directory / 'current.json', json.dumps(dict(sha256=sha, rows=len(frame),
-                 archive_complete=complete, written_at=now()), sort_keys=True).encode())
+                 archive_complete=complete, written_at=now(),
+                 versions=list(dict.fromkeys((meta.get('versions', [meta['sha256']]) if meta else []) + [sha]))),
+                 sort_keys=True).encode())
     return dict(status='STORED', rows=len(frame), archive_complete=complete)
 
 
-def collect(settings, start, end, mode, *, force=False):
+def collect(settings, start, end, mode, *, force=False, max_days=None, budget_seconds=None):
     current = datetime.now(UTC)
     today = current.date()
-    if start > end or end > today or (mode == 'backfill' and end == today):
+    if start > end or end > today or (mode != 'sync' and end == today):
         raise ValueError('合约采集日期范围无效')
-    if mode not in ('backfill', 'sync'):
+    if mode not in ('backfill', 'archive-update', 'sync'):
         raise ValueError('未知合约采集模式')
     if SOURCE not in settings.config:
         raise Blocked('缺少 Binance USDⓈ-M 合约配置')
+    if max_days is not None and max_days < 1 or budget_seconds is not None and budget_seconds <= 0:
+        raise ValueError('采集预算必须为正数')
+    import time
+    deadline = time.monotonic() + budget_seconds if budget_seconds is not None else None
     output = []
 
     def report(kind, period, result):
@@ -270,15 +332,21 @@ def collect(settings, start, end, mode, *, force=False):
 
     with job(settings, f'futures:{mode}'):
         fetcher = Fetcher(settings, SOURCE)
+        if deadline is not None:
+            fetcher.deadline = deadline
         try:
             day = start
             months = {}
             while day <= end:
+                if ((max_days is not None and (day - start).days >= max_days)
+                        or (deadline is not None and time.monotonic() >= deadline)):
+                    output.append(dict(status='CONTINUE', next_day=str(day)))
+                    break
                 with lock(settings):
                     usage = shutil.disk_usage(settings.storage)
                     if usage.free / usage.total * 100 < settings.config['storage']['pause_free_percent']:
                         raise Blocked('磁盘低于安全预留空间，暂停合约采集')
-                    if mode == 'backfill':
+                    if mode in ('backfill','archive-update'):
                         month = day.replace(day=1)
                         for kind in ('oi_archive', 'funding'):
                             meta, _ = read_partition(folder(settings, kind, day))
@@ -309,7 +377,7 @@ def collect(settings, start, end, mode, *, force=False):
                             rows = api_rows(settings, fetcher, kind, day, current)
                             report(kind, day, publish(settings, kind, day, rows) if rows else dict(status='NO_DATA_REVIEW', rows=0))
                 day += timedelta(days=1)
-            if mode == 'sync' and end == today:
+            if mode == 'sync' and end == today and day > end:
                 # Capture at its own request time, not the cutoff used for historical events.
                 with lock(settings):
                     until = datetime.now(UTC) + timedelta(seconds=30)
@@ -320,28 +388,98 @@ def collect(settings, start, end, mode, *, force=False):
     return output
 
 
-def validate(settings):
-    summary = {kind: dict(partitions=0, rows=0, first=None, last=None,
-                          archive_partial=0, cross_partition_same_label=0) for kind in KINDS}
+def validate(settings, start=None, end=None, kind=None, *, inspect_content=True):
+    if (start is None) != (end is None) or (start and start > end) or (kind and kind not in KINDS):
+        raise ValueError('合约校验区间或类型无效')
     root = settings.storage / 'silver' / SOURCE
-    for kind, stats in summary.items():
+    severity = {'NO_DATA': 0, 'PASS': 1, 'WARNING': 2, 'PARTIAL': 3, 'BLOCKED': 4, 'FAIL': 5}
+    summary = {}
+    raw_verified = set()
+    for name in ((kind,) if kind else KINDS):
+        stats = dict(instrument=INSTRUMENT, source=SOURCE, kind=name, partitions=0, rows=0, first=None,
+                     last=None, latest_ingest=None, missing_dates=[], pending_release=[], duplicates=0,
+                     cross_partition_same_label=0, issues=[], strict_rows=0,
+                     frequency={'funding':'settlement_schedule','oi_archive':'5m','oi_history':'5m',
+                                'oi_snapshot':'irregular'}[name], time_semantics=WINDOWS[name])
         prior = None
-        for pointer in sorted((root / kind).glob('*/current.json')):
-            day = date.fromisoformat(pointer.parent.name)
-            _, frame = read_partition(pointer.parent)
-            typed(frame.to_dicts(), day, kind)
-            stamps = frame['event_time_utc']
-            if kind == 'oi_archive':
-                stats['archive_partial'] += int(
-                    len(stamps) != 288 or stamps[-1] - stamps[0] != timedelta(minutes=5 * 287)
-                )
-                stats['cross_partition_same_label'] += int(prior == stamps[0])
-            prior = stamps[-1]
-            stats.update(partitions=stats['partitions'] + 1, rows=stats['rows'] + len(stamps),
-                         first=stats['first'] or stamps[0], last=max(stats['last'] or stamps[-1], stamps[-1]))
-            for sha in frame['raw_reference'].unique().to_list():
-                raw = settings.storage / 'bronze' / SOURCE / (sha + '.raw')
-                if not raw.is_file() or digest(raw.read_bytes()) != sha:
-                    raise ValueError('合约分区引用的 Bronze 文件缺失或校验失败')
-    return dict(instrument=INSTRUMENT, status='PASS' if any(s['partitions'] for s in summary.values()) else 'NO_DATA',
-                coverage=summary)
+        prior_funding_window = None
+        found = []
+        paths = sorted((root / name).glob('*/current.json'))
+        for pointer in paths:
+            try:
+                day = date.fromisoformat(pointer.parent.name)
+                if start and not start <= day <= end:
+                    continue
+                found.append(day)
+                meta, frame = read_partition(pointer.parent)
+                typed(frame.to_dicts(), day, name)
+                stamps = frame['event_time_utc']
+                if not len(stamps):
+                    continue
+                metrics = ('funding_rate_fraction',) if name == 'funding' else ('open_interest_btc',)
+                for metric in (*metrics, 'funding_rate_fraction', 'open_interest_value_usdt', 'mark_price_usdt'):
+                    column = frame[metric]
+                    if ((metric in metrics and column.null_count()) or (~column.is_finite()).sum()
+                            or (metric != 'funding_rate_fraction' and (column < 0).sum())
+                            or (metric == 'funding_rate_fraction' and (column.abs() >= 1).sum())):
+                        raise ValueError('合约数值非有限、缺失、负数或比例单位异常')
+                if frame.filter((pl.col('available_at_utc') < pl.col('event_time_utc'))
+                                | ((pl.col('time_semantics') == 'provider_label_unverified')
+                                   & pl.col('available_at_utc').is_not_null())).height:
+                    raise ValueError('合约可见时间异常')
+                if name == 'oi_archive':
+                    if not meta['archive_complete'] or len(stamps) != 288 or stamps[-1] - stamps[0] != timedelta(minutes=1435):
+                        stats['issues'].append(dict(day=str(day), status='PARTIAL', reason='missing_5m_labels'))
+                    if prior == stamps[0]:
+                        stats['cross_partition_same_label'] += 1
+                        stats['duplicates'] += 1
+                        stats['issues'].append(dict(day=str(day), status='WARNING', reason='ambiguous_cross_archive_label'))
+                if name == 'funding':
+                    if not meta.get('archive_complete'):
+                        stats['issues'].append(dict(day=str(day), status='WARNING', reason='settlement_schedule_unverified'))
+                    for stamp, hours in zip(stamps, frame['funding_interval_hours'], strict=True):
+                        if hours is not None and hours == prior_funding_window and stamp - prior > timedelta(hours=hours):
+                            stats['issues'].append(dict(day=str(day), status='PARTIAL', reason='gap_in_reported_settlement_schedule'))
+                        prior, prior_funding_window = stamp, hours
+                if inspect_content:
+                    for sha in set(frame['raw_reference'].to_list()) - raw_verified:
+                        raw = settings.storage / 'bronze' / SOURCE / (sha + '.raw')
+                        if not raw.is_file() or digest(raw.read_bytes()) != sha:
+                            raise ValueError('合约 Bronze 校验失败')
+                        raw_verified.add(sha)
+                prior = stamps[-1]
+                stats.update(partitions=stats['partitions'] + 1, rows=stats['rows'] + len(stamps),
+                             first=stats['first'] or stamps[0], last=max(stats['last'] or stamps[-1], stamps[-1]),
+                             latest_ingest=max(stats['latest_ingest'] or '', max(frame['ingested_at'])),
+                             strict_rows=stats['strict_rows'] + len(frame) - frame['available_at_utc'].null_count())
+            except (ValueError, OSError, KeyError, TypeError, pl.exceptions.PolarsError) as exc:
+                stats['issues'].append(dict(partition=pointer.parent.name, status='FAIL', reason=type(exc).__name__))
+        first_day, last_day = (start, end) if start else ((min(found), max(found)) if found else (None, None))
+        if first_day and name != 'oi_snapshot':
+            span = (last_day - first_day).days + 1
+            if span > 5000:
+                raise ValueError('单次合约审计日期范围过大')
+            present = set(found)
+            today = datetime.now(UTC).date()
+            for index in range(span):
+                day = first_day + timedelta(days=index)
+                if day in present:
+                    continue
+                if day >= today or (name == 'funding' and day.replace(day=1) == today.replace(day=1)):
+                    stats['pending_release'].append(str(day))
+                else:
+                    stats['missing_dates'].append(str(day))
+        statuses = [item['status'] for item in stats['issues']]
+        if stats['rows']:
+            statuses.append('PARTIAL' if stats['missing_dates'] or stats['pending_release'] else
+                            'WARNING' if name == 'oi_archive' and start else 'PASS')
+        stats['status'] = max(statuses or ['NO_DATA'], key=severity.get)
+        stats['expected_start'], stats['expected_end'] = first_day, last_day
+        summary[name] = stats
+    status = max((stats['status'] for stats in summary.values()), key=severity.get)
+    required = [summary[name] for name in ('funding','oi_archive') if name in summary]
+    if status in ('PASS','WARNING') and any(stats['status'] == 'NO_DATA' for stats in required):
+        status = 'PARTIAL'
+    if start is None and status == 'PASS':
+        status = 'WARNING'
+    return dict(instrument=INSTRUMENT, status=status, coverage=summary)

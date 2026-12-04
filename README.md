@@ -3,13 +3,13 @@
 **个人金融数据基础设施与量化研究平台**
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+![Version](https://img.shields.io/badge/version-1.1.1-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V1.1 基础设施强化（待审） |
+| 当前工程版本 | V1.1.1 数据正确性与工程补丁（待审） |
 | 最近验收日期 | 2026-12-04（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT、XAU/USD、美国宏观经济数据 |

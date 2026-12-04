@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.12"
@@ -23,6 +24,13 @@ jobs:
           enable-cache: false
       - name: Install locked dependencies
         run: uv sync --locked --python 3.12.16
+      - name: Syntax and release-file checks
+        run: |
+          .venv/bin/python -m compileall -q src tests
+          git diff --check HEAD^ HEAD
+          if git ls-files | grep -E '(^|/)(storage|logs|backups|[.]venv)/|[.](parquet|sqlite3?|raw|pem|key)$|(^|/)[.]env$'; then
+            exit 1
+          fi
       - name: Test in isolated temporary directories
         run: |
           export DOROTHY_STORAGE="$RUNNER_TEMP/dorothy-unused"

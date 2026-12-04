@@ -82,6 +82,13 @@ class Settings:
         with self.db() as db:
             db.executemany('INSERT OR IGNORE INTO assets VALUES (?, ?)', [(a['instrument_id'], json.dumps(a)) for a in ASSETS])
     @contextlib.contextmanager
+    def read_db(self):
+        path = self.storage / 'metadata' / 'core.sqlite'
+        with contextlib.closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            yield db
+
+    @contextlib.contextmanager
     def db(self):
         db = sqlite3.connect(self.storage / 'metadata' / 'core.sqlite', timeout=30)
         db.row_factory = sqlite3.Row

@@ -69,7 +69,8 @@ def test_history_archives_validate_skip_and_keep_types(settings, monkeypatch):
     assert frame['time_semantics'][0] == 'provider_label_unverified'
     _, frame = read_partition(folder(settings, 'funding', DAY))
     assert frame['funding_rate_fraction'][0] == pytest.approx(-0.0001)
-    assert validate(settings)['status'] == 'PASS'
+    assert validate(settings, DAY, DAY, 'funding')['status'] == 'PASS'
+    assert validate(settings, DAY, DAY, 'oi_archive')['status'] == 'WARNING'
 
 
 def test_archive_partial_missing_and_recovery(settings, monkeypatch):

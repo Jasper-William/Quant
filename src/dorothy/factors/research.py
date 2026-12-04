@@ -90,10 +90,12 @@ def evaluate(s, config, interval, ident=None, study=False, study_ids=None):
             validate_frame(frame, manifest)
             runs.append(evaluate_frame(frame, manifest, spec['parameters']))
         holm_adjust(runs)
+        from .datasets import register_runs
+        datasets = register_runs(s, ident, runs, [manifest for manifest, _ in sources])
         payload = dict(
             id=ident, spec=spec, evaluated_at=now(), runs=runs,
             record_schema_version='1.1.0', evaluation_scope='single_asset_time_series',
-            preregistration=preregistration,
+            preregistration=preregistration, datasets=datasets,
             extensions=dict(portfolio_nav=None, turnover=None, cost_model=None, backtest_results=None),
         )
         atomic_bytes(path, canonical(dict(payload=payload, sha256=digest(canonical(payload)))))

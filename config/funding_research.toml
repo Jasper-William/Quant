@@ -1,0 +1,21 @@
+version = "1.0.0"
+hypothesis = "High recent positive perpetual funding reflects crowded long positioning and predicts a lower subsequent BTC/USDT spot return."
+signal = "Arithmetic mean of the reported settlement funding fractions in each complete UTC archive month."
+estimand = "Spearman association between archive-month mean funding and contiguous UTC close/open forward spot returns."
+asset = "BINANCE:SPOT:BTCUSDT"
+funding_instrument = "BINANCE:USDM:BTCUSDT:PERPETUAL"
+interval = "1d"
+start = 2021-12-03
+end = 2026-12-02
+train_end_exclusive = 2024-12-02
+validation_end_exclusive = 2025-12-02
+horizons = [1, 5, 20]
+primary_horizon = 20
+alpha = 0.05
+min_pairs = 8
+min_events_per_month = 20
+archive_safety_hours = 48
+hac_lag = 1
+cost_per_side_bps = [5, 10, 25]
+success_criteria = "On a genuinely unseen test set: negative Rank IC at 20 bars, Holm adjusted p <= 0.05, at least 8 valid releases, and directionally consistent validation and test. The already-viewed 2021–2026 history is exploratory."
+failure_criteria = "Insufficient valid releases or non-robust effect is inconclusive. No independent or tradable claim from archive estimates."

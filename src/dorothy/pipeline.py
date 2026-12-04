@@ -16,17 +16,20 @@ def sync(s, source, start, end, interval='1h', force=False):
         f=Fetcher(s,source)
         try:
             if source=='fred':
+                import io
                 import polars as pl
-                from .core import atomic_bytes
+                from .macro import merge_vintages, with_availability
                 for series in s.config['fred']['series']:
                     rows=fred_series(s,f,series,start,end)
                     if rows:
                         path=s.storage/'silver'/'fred'/f'{series}.parquet'
-                        frame=pl.DataFrame(rows)
-                        if path.exists(): frame=pl.concat([pl.read_parquet(path),frame],how='vertical_relaxed')
-                        frame=frame.unique(subset=['series_id','observation_date','realtime_start','realtime_end'],keep='last').sort(['observation_date','realtime_start'])
-                        import io
-                        buffer=io.BytesIO(); frame.write_parquet(buffer,compression='zstd')
+                        prior = pl.read_parquet(path).to_dicts() if path.exists() else []
+                        vintages = merge_vintages(prior + rows)
+                        frame = pl.DataFrame([with_availability(vintages[key]) for key in sorted(vintages)])
+                        buffer = io.BytesIO()
+                        frame.write_parquet(buffer, compression='zstd')
+                        if not frame.equals(pl.read_parquet(io.BytesIO(buffer.getvalue()))):
+                            raise ValueError('FRED Parquet 回读不一致')
                         atomic_bytes(path,buffer.getvalue())
                     out.append(dict(series=series,rows=len(rows)))
                 return out

@@ -12,3 +12,10 @@ proxy_mode = "direct"
 api = "https://api.stlouisfed.org/fred/series/observations"
 request_seconds = 1.0
 series = ["FEDFUNDS", "DGS10", "DFII10", "CPIAUCSL", "DTWEXBGS", "VIXCLS"]
+
+[binance_futures]
+archive = "https://data.binance.vision/data/futures/um"
+api = "https://fapi.binance.com"
+proxy_mode = "direct"
+request_seconds = 2.0
+scheduled = false

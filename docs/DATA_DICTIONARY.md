@@ -10,4 +10,6 @@ open/high/low/close 为 Float64 研究价格，禁止用来进行精确订单结
 
 资产 metadata 包含名称、类别、市场、报价货币、时区、交易时间、tick_size、供应商、updated_at。未知 tick_size/updated_at 为 null，不能伪造；行情实际更新时间来自 partitions.updated。BTC 最小价格单位尚未通过 exchangeInfo 同步，不能用于下单。
 
-宏观：series_id、observation_date、realtime_start、realtime_end、release_date、release_time_utc、value、ingested_at、raw_reference、point_in_time_precision。未知发布时刻为空；缺测 value 为 null，禁止填0。
+宏观：series_id、observation_date、realtime_start、realtime_end、release_date、release_time_utc、value、ingested_at、raw_reference、point_in_time_precision。未知发布时刻为空；缺测 value 为 null。V1.1 分列真实发布日期、证据、估算可见时间与经版本日期约束的严格可见时间，并记录规则版本和异常标记。
+
+合约行情按独立永续主键和采集渠道入库，分别保留结算时间、采样标签或快照时间。资金费率为每次结算的小数比例，持仓量为 BTC、名义价值为 USDT。Vision OI 的时标含义待核实，保存归档文件日期。

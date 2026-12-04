@@ -8,6 +8,7 @@ from .evaluation import EVALUATION_VERSION, evaluate_frame, evaluation_parameter
 from .store import ROOT, SHA, canonical, manifests, require_sha, snapshot, validate_frame
 
 EXPERIMENTS = ROOT / 'experiments'
+REGISTRATIONS = ROOT / 'preregistrations'
 
 
 def study_snapshots(s, config, explicit):
@@ -33,24 +34,68 @@ def study_snapshots(s, config, explicit):
         yield manifest, path
 
 
-def evaluate(s, config, interval, ident=None, study=False, study_ids=None):
+def experiment_inputs(s, config, interval, ident, study, study_ids):
     params = evaluation_parameters(config)
     sources = list(study_snapshots(s, config, study_ids or {})) if study else [snapshot(s, interval, ident)]
     spec = dict(evaluation_version=EVALUATION_VERSION, parameters=params,
                 study='btc_relative_price_momentum' if study else None,
                 snapshots=[m['id'] for m, _ in sources])
+    return spec, sources
+
+
+def registration(s, ident):
+    path = s.storage / REGISTRATIONS / f'{require_sha(ident)}.json'
+    if not path.is_file():
+        raise ValueError('请先使用 factor preregister 登记假设并锁定实验规格')
+    envelope = json.loads(path.read_bytes())
+    payload = envelope['payload']
+    if (payload['id'] != ident or digest(canonical(payload['spec'])) != ident
+            or digest(canonical(payload)) != envelope['sha256']):
+        raise ValueError('预注册记录校验失败')
+    return payload
+
+
+def preregister(s, config, interval, hypothesis, ident=None, study=False, study_ids=None):
+    hypothesis = hypothesis.strip()
+    if not 1 <= len(hypothesis) <= 2000:
+        raise ValueError('预注册假设长度必须在 1 到 2000 字符之间')
+    spec, _ = experiment_inputs(s, config, interval, ident, study, study_ids)
+    ident = digest(canonical(spec))
+    path = s.storage / REGISTRATIONS / f'{ident}.json'
+    with lock(s):
+        if (s.storage / EXPERIMENTS / f'{ident}.json').is_file():
+            raise ValueError('该规格已有评价记录，无法事后预注册')
+        if path.exists():
+            prior = registration(s, ident)
+            if prior['hypothesis'] != hypothesis:
+                raise ValueError('该规格的原始研究假设已锁定')
+            return prior
+        payload = dict(id=ident, spec=spec, hypothesis=hypothesis, registered_at=now(),
+                       scope='single_asset_time_series')
+        atomic_bytes(path, canonical(dict(payload=payload, sha256=digest(canonical(payload)))))
+    return payload
+
+
+def evaluate(s, config, interval, ident=None, study=False, study_ids=None):
+    spec, sources = experiment_inputs(s, config, interval, ident, study, study_ids)
     ident = digest(canonical(spec))
     path = s.storage / EXPERIMENTS / f'{ident}.json'
     with lock(s):
         if path.exists():
             return experiment(s, ident)
+        preregistration = registration(s, ident)
         runs = []
         for manifest, data in sources:
             frame = pl.read_parquet(data)
             validate_frame(frame, manifest)
-            runs.append(evaluate_frame(frame, manifest, params))
+            runs.append(evaluate_frame(frame, manifest, spec['parameters']))
         holm_adjust(runs)
-        payload = dict(id=ident, spec=spec, evaluated_at=now(), runs=runs)
+        payload = dict(
+            id=ident, spec=spec, evaluated_at=now(), runs=runs,
+            record_schema_version='1.1.0', evaluation_scope='single_asset_time_series',
+            preregistration=preregistration,
+            extensions=dict(portfolio_nav=None, turnover=None, cost_model=None, backtest_results=None),
+        )
         atomic_bytes(path, canonical(dict(payload=payload, sha256=digest(canonical(payload)))))
     return payload
 

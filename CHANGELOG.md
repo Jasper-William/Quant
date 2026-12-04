@@ -1,5 +1,11 @@
 # 变更记录
 
+## V1.1 Infrastructure Hardening — 2026-12-04
+
+- 新增 Binance USDⓈ-M BTCUSDT 的 Vision 历史归档、REST 增量入口和独立合约数据校验。
+- 检测 TOML 配置冲突，修复 Gold 最近行情窗口，增加隔离 CI 和 FRED 保守可见时间规则。
+- 冻结重复价量指标，加入预注册及组合研究扩展位。实际验收状态见 [集中验收报告](docs/V1.1_HARDENING_REPORT.md)。
+
 ## Factor Engine V1.0 — 2026-12-04
 
 - 新增 BTC/USDT 的 18 个因子、可配置注册表与 6 个 CLI 子命令。

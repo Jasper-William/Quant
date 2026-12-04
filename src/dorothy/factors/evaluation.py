@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from math import erfc, sqrt
+from typing import Protocol
 
 import numpy as np
 import polars as pl
@@ -9,6 +10,14 @@ from ..models import SECONDS
 from .store import TIME, segment_starts
 
 EVALUATION_VERSION = '1.0.0'
+
+
+class CrossSectionalEvaluator(Protocol):
+    def evaluate_by_timestamp(self, observations: pl.DataFrame, *,
+                              time_column: str, instrument_column: str,
+                              factor_column: str, forward_return_column: str) -> pl.DataFrame:
+        # One result per timestamp, across assets available at that same timestamp.
+        ...
 
 
 def evaluation_parameters(config):

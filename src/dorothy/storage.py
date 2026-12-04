@@ -2,10 +2,11 @@ from __future__ import annotations
 import json
 import os
 import secrets
+from datetime import date, timedelta
 from pathlib import Path
 import duckdb
 import polars as pl
-from .core import atomic_bytes, digest, now
+from .core import atomic_bytes, digest, lock, now
 from .models import Candle, SECONDS
 
 KEY = ['instrument_id', 'source', 'interval', 'quote_type', 'open_time_utc']
@@ -64,8 +65,20 @@ def coverage(s):
 def query(s, instrument='BINANCE:SPOT:BTCUSDT', interval='1h', start=None, end=None, limit=100, offset=0, latest=False, quote_type='trade'):
     if interval not in SECONDS or not 1 <= limit <= s.system['max_query_rows'] or not 0 <= offset <= 100000:
         raise ValueError('查询参数超出限制')
+    start = date.fromisoformat(start) if isinstance(start, str) else start
+    end = date.fromisoformat(end) if isinstance(end, str) else end
+    max_days = s.system['max_query_days']
+    if start is not None and end is not None and not 0 <= (end - start).days <= max_days:
+        raise ValueError('查询日期范围无效或超出限制')
+    start_key, end_key = (d.isoformat() if d else None for d in (start, end))
+    # Explicit starts anchor ascending scans. Unbounded scans retain the recent partition window.
+    part_order = 'ASC' if start is not None and not latest else 'DESC'
     with s.db() as db:
-        paths = [str(s.storage / r[0]) for r in db.execute('SELECT path FROM partitions WHERE instrument=? AND interval=? AND (? IS NULL OR day>=?) AND (? IS NULL OR day<=?) ORDER BY day DESC LIMIT ?', (instrument, interval, start, start, end, end, s.system['max_query_days'] + 1))]
+        paths = [str(s.storage / row[0]) for row in db.execute(
+            'SELECT path FROM partitions WHERE instrument=? AND interval=? '
+            'AND (? IS NULL OR day>=?) AND (? IS NULL OR day<=?) ORDER BY day ' + part_order + ' LIMIT ?',
+            (instrument, interval, start_key, start_key, end_key, end_key, max_days + 1),
+        )]
     if not paths: return []
     con = duckdb.connect(':memory:', config={'threads':s.system['threads'], 'memory_limit':s.system['duckdb_memory'], 'enable_external_access':True})
     try:
@@ -98,7 +111,6 @@ def audit(s):
             metrics['observed_bars']+=group.height
             if group.height < expected:
                 issues.append(dict(path=p['path'], quote_type=key[0], error='missing_bars' if p['source']=='binance' else 'calendar_review_required', expected=expected, actual=group.height))
-    from datetime import date, timedelta
     groups={}
     for p in parts:
         groups.setdefault((p['source'],p['instrument'],p['interval']),set()).add(p['day'])
@@ -110,16 +122,27 @@ def audit(s):
             day+=timedelta(days=1)
     tracked = {p['path'] for p in parts}
     for path in (s.storage / 'silver').rglob('*.parquet'):
-        if 'fred' in path.relative_to(s.storage).parts: continue
+        if path.relative_to(s.storage).parts[1] in ('fred', 'binance_futures'): continue
         if str(path.relative_to(s.storage)) not in tracked: issues.append(dict(path=str(path), error='orphan_partition'))
     for metrics in completeness.values(): metrics['estimated_missing_rate']=max(0,1-metrics['observed_bars']/metrics['expected_bars']) if metrics['expected_bars'] else None
     return dict(completeness=completeness,checked=len(parts), issues=issues, status='WARNING' if issues else 'INFO', checked_at=now())
 
 def gold_example(s):
     import numpy as np
-    rows = query(s, limit=1000)
-    if len(rows)<2: return {'status':'BLOCKED', 'reason':'至少需要两条同源收盘行情'}
-    returns = np.diff(np.log([r['close'] for r in rows]))
-    result = dict(instrument=rows[0]['instrument_id'], interval=rows[0]['interval'], observations=len(returns), log_return_std=float(np.std(returns)), computed_at=now(), input_versions=sorted({r['raw_reference'] for r in rows}))
-    atomic_bytes(s.storage / 'gold' / 'volatility.json', json.dumps(result).encode())
-    return result
+    with lock(s):
+        rows = query(s, limit=min(1000, s.system['max_query_rows']), latest=True)
+        rows.reverse()
+        returns = [
+            np.log(current['close']) - np.log(previous['close'])
+            for previous, current in zip(rows, rows[1:])
+            if current['open_time_utc'] - previous['open_time_utc'] == timedelta(hours=1)
+        ]
+        if not returns:
+            return {'status': 'BLOCKED', 'reason': '至少需要一对相邻的同源收盘行情'}
+        result = dict(instrument=rows[0]['instrument_id'], interval=rows[0]['interval'],
+                      bars=len(rows), observations=len(returns), log_return_std=float(np.std(returns)),
+                      first_open_utc=rows[0]['open_time_utc'].isoformat(),
+                      last_open_utc=rows[-1]['open_time_utc'].isoformat(), computed_at=now(),
+                      input_versions=sorted({row['raw_reference'] for row in rows}))
+        atomic_bytes(s.storage / 'gold' / 'volatility.json', json.dumps(result).encode())
+        return result

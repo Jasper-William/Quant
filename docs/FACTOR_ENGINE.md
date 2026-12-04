@@ -11,6 +11,7 @@
 ./scripts/dorothy factor calculate --interval 1d --start 2021-12-03 --end 2026-12-02 --rebuild
 ./scripts/dorothy factor inspect --interval 1h --limit 5
 ./scripts/dorothy factor validate --interval 1h
+./scripts/dorothy factor preregister --interval 1h --hypothesis "预先定义的研究假设"
 ./scripts/dorothy factor evaluate --interval 1h
 ./scripts/dorothy factor report --format markdown
 ```
@@ -42,6 +43,7 @@ Gold 的 `computed_at` 表示计算时间，`ingested_at` 表示本地历史数�
 ```sh
 ./scripts/dorothy factor calculate --interval 1d --momentum-study
 ./scripts/dorothy factor calculate --interval 1h --momentum-study
+./scripts/dorothy factor preregister --momentum-study --hypothesis "过去相对动量与后续收益有统计关联"
 ./scripts/dorothy factor evaluate --momentum-study
 ./scripts/dorothy factor report --experiment <实验SHA256>
 ```
@@ -52,3 +54,11 @@ Gold 的 `computed_at` 表示计算时间，`ingested_at` 表示本地历史数�
 - 每段分别在时间轴上计算 Pearson 和平均秩 Spearman。显著性来自标准化单变量回归的 Bartlett HAC sandwich 标准误，非重叠和重叠样本使用相同的真实时距。缺行的分数在协方差求和中按无观测处理。双倍带宽报告敏感性。
 - Holm 按数据段校正，族覆盖同次评价所声明的全部频率、因子、预测期和两种相关统计量。不可估计的检验仍计入族规模。滚动窗口步长为窗口的四分之一，窗口末端剔除越界标签。ICIR 由对应非重叠窗口 IC 的均值除以样本标准差，未年化。
 - 首轮组合的参数先于研究读取固定，三段结果全部记录。后续参数研究应使用训练和验证，参数冻结后另用未参与选择的样本外区间。现有历史覆盖及输入版本详见实验清单。
+
+## V1.1 研究规范
+
+当前评价是**单资产时间序列 IC**，沿 BTC/USDT 的不同时间比较信号与未来收益。因子自身的自相关单独报告。横截面研究使用 `CrossSectionalEvaluator` 接口预留的同一时点多资产输入，需先校对资产池和各资产数据可见时间，再分别计算逐时点截面 IC。
+
+18 个同源价量指标进入冻结期。后续优先研究资金费率、持仓量、宏观和链上等异源信号。每次新评价前，使用 `factor preregister` 固定假设、Gold 快照和评价配置。建议在登记假设中写明方向、主要检验与排除规则。重复规格不能改写假设，既有 V1 实验仍可读取。用 `--snapshot` 固定指定快照可避免计算与评价之间自动选择到另一个版本。
+
+实验记录的 `extensions` 留出净值、换手、成本模型和回测结果字段。当前记录中的这些字段为空。

@@ -4,9 +4,11 @@ import pytest
 from dorothy.core import Settings
 
 @pytest.fixture
-def settings(tmp_path):
+def settings(tmp_path, monkeypatch):
+    for key in ("DOROTHY_STORAGE", "DOROTHY_BACKUPS", "FRED_API_KEY", "DOROTHY_API_TOKEN", "HTTPS_PROXY"):
+        monkeypatch.delenv(key, raising=False)
     shutil.copytree(Path(__file__).parents[1]/'config',tmp_path/'config')
-    s=Settings(tmp_path); s.init(); return s
+    s=Settings(tmp_path, load_secrets=False); s.init(); return s
 
 @pytest.fixture
 def candle():

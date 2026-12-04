@@ -25,9 +25,22 @@ class Settings:
     def __init__(self, home=None, *, load_secrets=True):
         self.home = Path(home or os.environ.get('DOROTHY_HOME', Path(__file__).resolve().parents[2])).resolve()
         self.config = {}
+        self.config_by_file = {}
+        origins = {}
         for name in ('system', 'storage', 'data_sources', 'scheduler'):
             with (self.home / 'config' / f'{name}.toml').open('rb') as f:
-                self.config.update(tomllib.load(f))
+                sections = tomllib.load(f)
+            self.config_by_file[name] = sections
+            for key, section in sections.items():
+                if key in origins:
+                    raise ValueError(f'配置段 [{key}] 同时出现在 {origins[key]}.toml 和 {name}.toml')
+                if not isinstance(section, dict):
+                    raise ValueError(f'{name}.toml 的 [{key}] 必须是配置表')
+                self.config[key] = section
+                origins[key] = name
+        for section in ('system', 'storage', 'scheduler'):
+            if section not in self.config_by_file[section]:
+                raise ValueError(f'{section}.toml 缺少 [{section}] 配置表')
         self.system = self.config['system']
         self.storage = self.path(os.environ.get('DOROTHY_STORAGE', self.config['storage']['root']))
         self.backups = self.path(os.environ.get('DOROTHY_BACKUPS', self.config['storage']['backup_root']))

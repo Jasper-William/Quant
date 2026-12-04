@@ -7,6 +7,7 @@ import struct
 import time
 import zipfile
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 import httpx
 import polars as pl
 from .core import UTC, now, digest
@@ -24,6 +25,11 @@ class Fetcher:
         self.client = httpx.Client(timeout=30, follow_redirects=False, trust_env=not direct, proxy=None if direct else s.secret('HTTPS_PROXY') or None, headers={'User-Agent':'DOROTHY-CORE/1.0 personal-research'})
     def close(self): self.client.close()
     def get(self, url, params=None):
+        key = 'network_retry_after:' + self.source
+        with self.s.db() as db:
+            deferred = db.execute('SELECT value FROM state WHERE key=?', (key,)).fetchone()
+        if deferred and time.time() < float(deferred[0]):
+            raise Blocked('数据源要求等待 Retry-After，采集已暂停')
         for attempt in range(4):
             time.sleep(max(0, self.s.config[self.source]['request_seconds'] - (time.monotonic()-self.last)))
             self.last = time.monotonic()
@@ -31,9 +37,19 @@ class Fetcher:
                 with self.client.stream('GET', url, params=params) as response:
                     if response.status_code == 404: raise NoData('源文件不存在，保留为待复核区间')
                     if response.status_code in (401,403,451): raise Blocked('数据源拒绝访问，需要检查权限或地区可用性')
-                    if response.status_code == 429 or response.status_code >= 500:
+                    if response.status_code in (418, 429) or response.status_code >= 500:
                         retry = response.headers.get('Retry-After', '')
-                        time.sleep(min(60, float(retry) if retry.isdigit() else 2**attempt))
+                        try:
+                            delay = (int(retry) if retry.isdecimal() else
+                                     parsedate_to_datetime(retry).timestamp() - time.time())
+                        except (ValueError, OverflowError, TypeError):
+                            delay = 2**attempt
+                        if response.status_code == 418 or delay > 60:
+                            with self.s.db() as db:
+                                db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',
+                                           (key, str(time.time() + max(delay, 60))))
+                            raise Blocked('数据源要求等待 Retry-After，采集已暂停')
+                        time.sleep(max(2**attempt, delay))
                         continue
                     response.raise_for_status()
                     content = bytearray()
@@ -137,6 +153,7 @@ def aggregate_duka(rows,interval):
     return out
 
 def fred_series(s, f, series, start, end):
+    from .macro import with_availability
     key=s.secret('FRED_API_KEY')
     if not key: raise Blocked('缺少 FRED_API_KEY：请自行注册免费密钥并写入 .env')
     if (datetime.now(UTC).date()-start).days>=2000:
@@ -147,7 +164,11 @@ def fred_series(s, f, series, start, end):
         raw=bronze(s,'fred',content,f'{series}:{start}:{end}:offset={offset}')
         response=json.loads(content)
         for row in response['observations']:
-            all_rows.append(dict(series_id=series,observation_date=row['date'],realtime_start=row['realtime_start'],realtime_end=row['realtime_end'],release_date=None,release_time_utc=None,value=None if row['value']=='.' else float(row['value']),ingested_at=now(),raw_reference=raw,point_in_time_precision='date_only'))
+            all_rows.append(with_availability(dict(
+                series_id=series, observation_date=row['date'], realtime_start=row['realtime_start'],
+                realtime_end=row['realtime_end'], value=None if row['value']=='.' else float(row['value']),
+                ingested_at=now(), raw_reference=raw,
+            )))
         offset+=len(response['observations'])
         if offset>=int(response['count']): break
         if not response['observations']: raise ValueError('FRED 分页未前进')

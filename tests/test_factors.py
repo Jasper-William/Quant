@@ -246,7 +246,10 @@ def test_cli_round_trip_and_experiment_log(settings, candle, monkeypatch, capsys
     ident = result['id']
     assert json.loads(invoke('inspect', '--interval', '1h', '--limit', '1'))['manifest']['id'] == ident
     assert json.loads(invoke('validate', '--interval', '1h'))['status'] == 'PASS'
+    preregistration = json.loads(invoke('preregister', '--interval', '1h', '--snapshot', ident,
+                                         '--hypothesis', 'ROC has a relationship with future returns'))
     evaluation = json.loads(invoke('evaluate', '--interval', '1h', '--snapshot', ident))
+    assert evaluation['id'] == preregistration['id']
     eid = evaluation['id']
     assert evaluation['combinations'] == 4
     assert eid in invoke('report', '--experiment', eid)

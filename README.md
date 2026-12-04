@@ -9,13 +9,13 @@ Personal Financial Data Infrastructure & Quantitative Research Platform
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V1.0.0 |
-| 最近验收日期 | 2026-12-03（北京时间） |
+| 当前工程版本 | V1.1 基础设施强化（待审） |
+| 最近验收日期 | 2026-12-04（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT、XAU/USD、美国宏观经济数据 |
 | 当前阶段 | 基础设施核心已验收，BTC/USDT 因子引擎已完成本地验证 |
 | 交易模式 | 研究用途，尚无模拟交易或实盘执行功能 |
-| 自动化测试 | 45 passed，1 条既有上游弃用警告 |
+| 自动化测试 | 69 passed，1 条既有上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 
@@ -179,11 +179,22 @@ DOROTHY-CORE/
 ./scripts/dorothy factor list
 ./scripts/dorothy factor calculate --interval 1d
 ./scripts/dorothy factor validate --interval 1d
+./scripts/dorothy factor preregister --interval 1d --hypothesis "预先定义的研究假设"
 ./scripts/dorothy factor evaluate --interval 1d
 ./scripts/dorothy factor report
 ```
 
 Factor Engine V1.0 支持日线和小时线的 18 个基础因子。首轮固定动量研究覆盖 1,826 根日线及 43,823 根小时线，共 24 个组合。操作和复现参见[引擎指南](docs/FACTOR_ENGINE.md)、[因子字典](docs/FACTOR_DICTIONARY.md)、[研究报告](docs/FACTOR_RESEARCH_REPORT.md)和[测试报告](docs/FACTOR_TEST_REPORT.md)。
+
+### V1.1 合约与宏观研究
+
+```sh
+./scripts/dorothy futures backfill --start 2026-11-30 --end 2026-11-30
+./scripts/dorothy futures validate
+./scripts/dorothy data macro --series CPIAUCSL --as-of 2026-12-04T00:00:00Z --daily-estimates
+```
+
+合约历史补录走 Binance Vision，REST 增量验收仍受 Mac mini 直连超时阻塞。合约定时采集默认关闭。FRED 默认只提供可核实版本时刻的观测；日频估算需显式启用。工程状态、测试证据和授权事项见 [V1.1 集中验收报告](docs/V1.1_HARDENING_REPORT.md)。
 
 ### 本地 API
 

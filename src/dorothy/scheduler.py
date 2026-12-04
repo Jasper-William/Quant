@@ -13,9 +13,13 @@ from .backup import create
 def tick(s):
     schedule=s.config['scheduler']
     today=datetime.now(UTC).date()
-    for task in ('health','market','integrity','macro','backup','audit','report'):
+    tasks = ('health','market','integrity','macro','backup','audit','report')
+    if s.config.get('binance_futures', {}).get('scheduled', False):
+        tasks += ('futures',)
+    for task in tasks:
         with s.db() as db: row=db.execute('SELECT value FROM state WHERE key=?',('schedule:'+task,)).fetchone()
-        if row and time.time()-float(row[0])<schedule[task]: continue
+        interval = schedule['market'] if task == 'futures' else schedule[task]
+        if row and time.time()-float(row[0])<interval: continue
         try:
             if task=='market':
                 # Bound each restart's catch-up. Earliest unfinished day is resumed next tick.
@@ -38,6 +42,9 @@ def tick(s):
                                     with s.db() as db: db.execute('INSERT OR REPLACE INTO state VALUES (?,?)',('defer:'+key,str(time.time()+604800)))
                             day+=timedelta(days=1)
                         with s.db() as db: db.execute('INSERT OR IGNORE INTO state VALUES (?,?)',('history_start:'+source+':'+interval,str(start)))
+            elif task=='futures':
+                from .funding import collect
+                collect(s,today-timedelta(days=1),today,'sync')
             elif task=='macro': sync(s,'fred',today-timedelta(days=5*366),today)
             elif task in ('integrity','audit'):
                 result=audit(s)

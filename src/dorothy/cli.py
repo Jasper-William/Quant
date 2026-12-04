@@ -11,6 +11,10 @@ def parser():
         sub.add_parser(name,help=help_)
     data=sub.add_parser('data',help='数据源、采集和质量检查').add_subparsers(dest='action',required=True)
     for name in ('sources','validate','coverage'): data.add_parser(name,help={'sources':'列出数据源和权限','validate':'检查校验值、重复及缺口','coverage':'查看已入库覆盖范围'}[name])
+    macro=data.add_parser('macro',help='按 UTC as-of 查询本地 FRED 可用版本')
+    macro.add_argument('--series',required=True)
+    macro.add_argument('--as-of',type=datetime.fromisoformat,required=True)
+    macro.add_argument('--daily-estimates',action='store_true',help='允许日频研究使用保守估算')
     r=data.add_parser('reprocess',help='从已有黄金原始样本重建分区，不访问网络')
     r.add_argument('--day',type=date.fromisoformat,required=True,help='已有原始样本的UTC日期')
     r.add_argument('--interval',choices=['1m','1h','1d'],default='1h',help='重建周期')
@@ -27,6 +31,14 @@ def parser():
     prune.add_argument('--confirm-delete',action='store_true',help='确认永久删除列出的旧备份，默认仅预览')
     v=b.add_parser('verify',help='校验备份文件与 SQLite'); v.add_argument('path')
     r=b.add_parser('restore',help='恢复到全新目录，拒绝覆盖'); r.add_argument('path'); r.add_argument('target')
+    futures=sub.add_parser('futures',help='Binance BTC/USDT 永续合约只读采集').add_subparsers(dest='action',required=True)
+    for mode in ('backfill', 'sync'):
+        task=futures.add_parser(mode)
+        task.add_argument('--start',type=date.fromisoformat)
+        task.add_argument('--end',type=date.fromisoformat)
+        if mode=='backfill':
+            task.add_argument('--force',action='store_true')
+    futures.add_parser('validate',help='校验已发布合约分区、原始引用及覆盖')
     from .factors.cli import add_parser
     add_parser(sub)
     return p
@@ -55,6 +67,9 @@ def main():
                 from .storage import coverage,audit
                 if args.action=='sources': output=[{'source':'binance','status':'READY'},{'source':'dukascopy','status':'READY' if s.config['dukascopy'].get('automation_authorized') else 'BLOCKED: 需要供应商自动采集书面许可'},{'source':'fred','status':'READY' if s.secret('FRED_API_KEY') else 'BLOCKED: 缺少 FRED_API_KEY'}]
                 elif args.action=='coverage': output=coverage(s)
+                elif args.action=='macro':
+                    from .macro import query_macro
+                    output=query_macro(s,args.series,args.as_of,args.daily_estimates)
                 elif args.action=='reprocess':
                     from .pipeline import reprocess_duka
                     output=reprocess_duka(s,args.day,args.interval)
@@ -69,6 +84,15 @@ def main():
                         from .pipeline import backfill_monthly
                         output=backfill_monthly(s,args.start or yesterday,args.end or yesterday,args.interval)
                     else: output=sync(s,args.source,args.start or yesterday,args.end or yesterday,args.interval,args.force)
+            elif args.command=='futures':
+                from .funding import collect, validate
+                if args.action=='validate':
+                    output=validate(s)
+                else:
+                    today=datetime.now(UTC).date()
+                    default=today if args.action=='sync' else today-timedelta(days=1)
+                    output=collect(s,args.start or default,args.end or default,args.action,
+                                   force=getattr(args,'force',False))
             elif args.command=='backup':
                 from .backup import create,verify,restore_copy,prune
                 if args.action=='prune': output=prune(s,args.confirm_delete)

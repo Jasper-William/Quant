@@ -21,6 +21,9 @@ def closed_signals(bars, window=200):
     tail=deque()
     total=Decimal(0)
     for row in bars:
+        if not row.is_tradable:
+            yield Trend(None,row.closed_at,row.close,None)
+            continue
         tail.append(row.close)
         total+=row.close
         if len(tail)>window:

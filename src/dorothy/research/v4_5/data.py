@@ -160,9 +160,14 @@ def freeze_data(raw_dir, destination, cutoff):
     destination=Path(destination)
     destination.mkdir(parents=True)
     captures=json.loads((raw_dir/'captures.json').read_text())
-    manifest={'cutoff':cutoff.isoformat(),'license':LICENSE,'raw_sources':captures,'markets':{}}
+    checks_path=raw_dir/'archive-checks.json'
+    checks=json.loads(checks_path.read_bytes()) if checks_path.exists() else []
+    manifest={'cutoff':cutoff.isoformat(),'license':LICENSE,'raw_sources':captures,
+              'archive_crosschecks':checks,'markets':{}}
     for market in ('BTC','ETH'):
         try:
+            if any(market+'USDT' in item['url'] and item.get('mismatches') for item in checks):
+                raise ValueError('REST and official archive disagree')
             bars,quality=capture_bars(raw_dir,captures,market,cutoff)
             payload=serialized([asdict(row) for row in bars])
             (destination/(market+'.json')).write_bytes(payload)

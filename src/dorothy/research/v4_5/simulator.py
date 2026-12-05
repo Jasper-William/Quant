@@ -39,7 +39,8 @@ def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, cost
     open_ready=False
     for index,(bar,signal) in enumerate(zip(bars[:last],closed_signals(bars[:last],window),strict=True)):
         if index<first:
-            pending=signal
+            if bar.is_tradable:
+                pending=signal
             continue
         before=book.nav(bar.open)
         flow=weekly_cashflow(bar.session_date,previous_day) if external else ZERO
@@ -122,7 +123,8 @@ def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, cost
                       'unrealized_pnl':book.quantity*bar.close-book.basis,'realized_pnl':realized,
                       'exposure':book.quantity*bar.close/nav if nav>0 else ZERO,
                       'drawdown':ONE-indexed/peak,'flow':flow,'cost_paid':costs_paid})
-        pending=signal
+        if bar.is_tradable:
+            pending=signal
         previous_nav=nav
         previous_day=bar.session_date
     mark=bars[last-1].close

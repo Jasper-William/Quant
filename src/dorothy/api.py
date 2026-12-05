@@ -202,6 +202,12 @@ def create_app(settings=None):
         return page(registered(s),'start',limit,offset)
 
 
+    @app.get('/data/research-readiness',dependencies=[Depends(auth)])
+    def research_readiness(limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0,le=1000)):
+        from .research.point_in_time import readiness
+        rows=readiness(s)
+        return result(rows[offset:offset+limit]) | {'meta': {'total':len(rows),'offset':offset,'limit':limit}}
+
     @app.get('/research/factor-series',dependencies=[Depends(auth)])
     def factor_series(snapshot_id: str, column: str, interval: str='1h',start: date|None=None,end: date|None=None,
                       limit: int=Query(200,ge=1,le=max_rows),offset: int=Query(0,ge=0,le=100000)):

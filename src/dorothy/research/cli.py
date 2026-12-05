@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from pathlib import Path
 
 
 def add_parser(root):
@@ -21,9 +22,48 @@ def add_parser(root):
     command=sub.add_parser('dataset-record',help='记录外部试验、查看或参数选择的已知区间')
     for name in ('instrument','source','frequency','start','end','snapshot','purpose','evidence'):
         command.add_argument('--'+name,required=True)
+    sub.add_parser('data-readiness')
+    for vendor in ('vision','okx'):
+        command=sub.add_parser('pit-import-'+vendor)
+        command.add_argument('archive', type=Path)
+        for name in ('kind','symbol','frequency','received','sha256','code'):
+            command.add_argument('--'+name,required=True)
+        if vendor=='vision':
+            command.add_argument('--period',required=True)
+    command=sub.add_parser('pit-regime')
+    command.add_argument('snapshot')
+    command.add_argument('--as-of',type=datetime.fromisoformat,required=True)
+    command.add_argument('--mode',choices=('strict','estimate'),default='strict')
 
 
 def dispatch(settings,args):
+    if args.action=='data-readiness':
+        from .point_in_time import readiness
+        return readiness(settings)
+    if args.action=='pit-regime':
+        from .point_in_time import read_snapshot
+        from .regime import research_state
+        _,points=read_snapshot(settings,args.snapshot)
+        return research_state(points,args.as_of,mode=args.mode,snapshot=args.snapshot)
+    if args.action in ('pit-import-vision','pit-import-okx'):
+        from .native import VISION_LICENSE, okx_records, vision_records, vision_url
+        from .point_in_time import snapshot
+        if args.archive.stat().st_size>2*1024*1024:
+            raise ValueError('archive exceeds import budget')
+        raw=args.archive.read_bytes()
+        options=dict(kind=args.kind,symbol=args.symbol,frequency=args.frequency)
+        receipt=dict(received=datetime.fromisoformat(args.received),revision=args.sha256)
+        if args.action=='pit-import-vision':
+            options['period']=args.period
+            records=vision_records(raw,**options,**receipt)
+            url,license_ref=vision_url(**options),VISION_LICENSE
+        else:
+            from ..quant.micro.okx import ENDPOINTS,HOST
+            records=okx_records(raw,**options,**receipt)
+            url=HOST+ENDPOINTS[args.kind]
+            license_ref='https://www.okx.com/help/terms-of-service'
+        return snapshot(settings,records,raw=raw,sha=args.sha256,source=url,
+                        license_ref=license_ref,code_sha=args.code)
     if args.action=='market-freeze':
         from .market import market_snapshot
         return dict(id=market_snapshot(settings,args.start,args.end))

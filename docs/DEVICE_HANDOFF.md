@@ -30,3 +30,7 @@ GitHub 和源码 ZIP 用于工程交接。生产行情、模拟账户状态、�
 ## V4.2 后端加固接续
 
 2026-12-05 从 PR #8 的 `6667358dcad43b97633eaf57619e254570c68a80` 建堆叠分支 `codex/v4-2-quant-hardening`。依照上文在独立工作树恢复锁文件。升级前用 SQLite backup API 建账本副本，再运行 `dorothy micro validate`，记录事件数与期末现金。V4.2 数据库结构仍为 v2，新事件标记算法版本，原事件重放合同保留。产生 V4.2 事件后，使用升级前账本快照与原源码回滚。Mac mini 状态为 DEFERRED_MAC_VALIDATION。 [加固报告](V4.2_HARDENING_REPORT.md)
+
+## V4.3 公开档案与时点
+
+V4.3 依赖 V4.2 [PR #9](https://github.com/Jasper-William/Quant/pull/9)。新格式复用写锁和 Bronze，Gold 新建独立研究快照目录，无生产数据库 schema 迁移。Git 工作树只有代码和文档。Mac mini 复制任何档案前需核对许可与校验和，先在隔离根目录用 `dorothy research data-readiness` 和 `pit-regime` 复验。 [实际覆盖](V4.3_DATA_REPORT.md)

@@ -80,3 +80,7 @@ Funding 冻结了 60 个月包和 1,826 根现货日线。严格时点无可配�
 ## V4.2 Quant Hardening
 
 完成后端资金锁、逐仓单位及风险和费用预检加固。OKX 公开数据与离线 Demo 分开。历史规格和原始 Muse 证据见 [阶段报告](V4.2_HARDENING_REPORT.md)。
+
+## V4.3 Data Expansion
+
+小范围公开样本完成原生解析，增加时点、市场状态、不可变快照和只读覆盖。长历史及严格合约研究依赖继续显式标记。 [实测](V4.3_DATA_REPORT.md)

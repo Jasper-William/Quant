@@ -15,7 +15,7 @@ PUBLIC = {'terminal.css','terminal.js','login.js'}
 VIEWS = ('/system/status','/system/resources','/jobs/history','/market/ohlcv','/market/latest',
          '/data/sources','/data/assets','/data/coverage','/data/quality','/data/futures/funding',
          '/data/futures/open-interest','/data/macro','/data/macro/series','/data/gold','/data/warehouse',
-         '/research/factors','/research/factor-series','/research/experiments','/research/datasets',
+         '/data/research-readiness','/research/factors','/research/factor-series','/research/experiments','/research/datasets',
          '/micro/status','/micro/events','/micro/history','/micro/timeline')
 MICRO_WRITES = frozenset(('/micro/configure', '/micro/start', '/micro/preview',
                           *('/micro/session/' + action for action in ('pause','resume','close','end','tick'))))

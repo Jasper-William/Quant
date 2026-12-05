@@ -13,9 +13,13 @@ BTC_HISTORY_END = '2026-12-05T00:00:00+00:00'
 
 
 def asset_family(instrument):
-    if instrument in ('BINANCE:SPOT:BTCUSDT','BINANCE:USDM:BTCUSDT:PERPETUAL'):
-        return 'BTCUSDT'
-    return instrument
+    namespace = {
+        'BINANCE:SPOT:BTCUSDT':'BTCUSDT', 'BINANCE:USDM:BTCUSDT:PERPETUAL':'BTCUSDT',
+        'BINANCE:PERP:BTCUSDT':'BTCUSDT', 'OKX:PERP:BTC-USDT-SWAP':'BTCUSDT',
+        'OKX:SPOT:BTC-USDT':'BTCUSDT', 'BINANCE:SPOT:ETHUSDT':'ETHUSDT',
+        'BINANCE:PERP:ETHUSDT':'ETHUSDT', 'OKX:PERP:ETH-USDT-SWAP':'ETHUSDT', 'OKX:SPOT:ETH-USDT':'ETHUSDT',
+    }
+    return namespace.get(instrument,instrument)
 
 
 def time_utc(value):

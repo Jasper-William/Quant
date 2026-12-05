@@ -2,12 +2,13 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+import socket
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
 
-from dorothy.research.v4_5.benchmarks import B0, B2, B3, DTS_DCA, mean_exposure
+from dorothy.research.v4_5.benchmarks import B0, B0_DCA, B2, B3, DTS_DCA, mean_exposure
 from dorothy.research.v4_5.data import Daily, verify_daily
 from dorothy.research.v4_5.execution import research_costs
 from dorothy.research.v4_5.run import audit_execution, protocol
@@ -111,7 +112,10 @@ def test_frozen_risk_exposure_and_cashflow_matched_dca():
     assert len(passive['trades'])<=3
     a=simulate(rows,200,len(rows),strategy=B2,costs=research_costs(15))
     b=simulate(rows,200,len(rows),strategy=DTS_DCA,costs=research_costs(15))
-    assert [p['flow'] for p in a['marks']]==[p['flow'] for p in b['marks']]
+    cash=simulate(rows,200,len(rows),strategy=B0_DCA,costs=research_costs(15))
+    assert [p['flow'] for p in a['marks']]==[p['flow'] for p in b['marks']]==[p['flow'] for p in cash['marks']]
+    assert not cash['trades'] and cash['terminal_mark']==a['total_flow']
+    assert xirr(cash['marks']) == pytest.approx(0)
     assert xirr(a['marks']) is not None
     audit_execution(a)
     audit_execution(b)
@@ -150,6 +154,22 @@ def test_scope_barrier_and_tampering(tmp_path,monkeypatch):
         protocol(tmp_path)
 
 
+def test_research_fill_runs_without_socket_or_order_gateway(monkeypatch):
+    from dorothy.quant.micro.okx import DemoJournal
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('offline research reached a network or order gateway')
+
+    monkeypatch.setattr(socket, 'create_connection', forbidden)
+    monkeypatch.setattr(socket, 'getaddrinfo', forbidden)
+    monkeypatch.setattr(socket, 'socket', forbidden)
+    monkeypatch.setattr(DemoJournal, 'submit', forbidden)
+    rows=make([100]*199+[110,120,80,70])
+    sim=simulate(rows,0,len(rows),costs=research_costs(15))
+    assert len(sim['trips'])==1
+    audit_execution(sim)
+
+
 def test_failed_admission_keeps_gate_failures_visible():
     root=Path(__file__).resolve().parents[2]
     rules,_=protocol(root)
@@ -161,3 +181,8 @@ def test_failed_admission_keeps_gate_failures_visible():
     assert verdict['verdict']=='INCONCLUSIVE' and verdict['cost_constrained']
     assert 'drawdown_within_35_percent' in verdict['failed']
     assert decision(evidence,evidence,[],history_months=True,overlap=True,protocol=rules)['verdict']=='NEGATIVE_EDGE_EVIDENCE'
+    positive={'metrics':m|{'net_return':.2,'cagr':.1,'average_trade_return':.03,'profit_factor':1.2,
+                           'max_drawdown':.2},
+              'bootstrap':{'mean':.01,'ci_low':.005,'ci_high':.02,'equivalent_blocks':22}}
+    assert decision(positive,positive,[positive],history_months=True,overlap=False,
+                    protocol=rules)['verdict']=='PROVISIONAL_PASS'

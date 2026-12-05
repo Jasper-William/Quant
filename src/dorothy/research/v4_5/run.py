@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 from uuid import uuid4
 
-from .benchmarks import B0,B1,B2,B3,DTS,DTS_DCA,mean_exposure
+from .benchmarks import B0,B0_DCA,B1,B2,B3,DTS,DTS_DCA,mean_exposure
 from .data import freeze_data, read_data, serialized
 from .execution import research_costs
 from .simulator import simulate
@@ -132,8 +132,8 @@ def run(repo,snapshot,windows,root):
         fixed_weight=mean_exposure(dev['marks'])
         result={'fixed_b3_weight':fixed_weight,'periods':{},'costs':{}}
         results[market]=result
-        for section,limits in z.items():
-            start,end=limits['indices']
+        for section in ('development', 'validation', 'holdout', 'full'):
+            start,end=z[section]['indices']
             core={}
             for name in (DTS,B0,B1,B3):
                 sim=simulate(data,start,end,strategy=name,costs=research_costs(15),weight=fixed_weight,run_id=ident)
@@ -143,7 +143,7 @@ def run(repo,snapshot,windows,root):
             result['periods'][section]=view
             result['periods'][section]['DTS_annual']=annual(core[DTS]['marks'])
             if market=='BTC' and section in ('full','holdout'):
-                for dca in (B2,DTS_DCA):
+                for dca in (B2,DTS_DCA,B0_DCA):
                     sim=simulate(data,start,end,strategy=dca,costs=research_costs(15),run_id=ident)
                     audit_execution(sim)
                     view[dca]=metrics(sim)|{'xirr':xirr(sim['marks'],sim['initial']),
@@ -227,6 +227,7 @@ def run(repo,snapshot,windows,root):
                             'theoretical_annual_cost_cny_constant_fx':budget*sample['annualized_cost_drag'],
                             'theoretical_peak_to_trough_cny_at_initial_base':budget*sample['max_drawdown'],
                             'ideal_average_exposure':sample['market_exposure'],
+                            'ideal_average_idle_cash':1-sample['market_exposure'],
                             'constrained_annual_cny':None,'constrained_unfilled':None,
                             'status':'EXECUTION_FEASIBILITY_BLOCKED',
                             'reason':'Verified OKX fees, rules and CNY/USDT conversion unavailable'})

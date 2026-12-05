@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 B0, B1, B2, B3, DTS, DTS_DCA = 'Cash','BuyHold','WeeklyDCA','ExposureMatched','DTS-001','DTS-001-MatchedFlows'
+B0_DCA = 'Cash-MatchedFlows'
 
 
 def weekly_cashflow(day, previous_day):

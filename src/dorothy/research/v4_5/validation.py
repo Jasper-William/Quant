@@ -83,7 +83,7 @@ def bootstrap(excess, block, *, reps=10000, seed=42):
             'resolution_daily_95_halfwidth':float((high-low)/2)}, sample
 
 
-def decision(main, high, externals, *, history_months, overlap, protocol):
+def decision(main, high, externals, *, history_months, overlap, protocol, verified_independent=False):
     gates=protocol['gates']
     if not main or 'bootstrap' not in main or main['bootstrap'] is None:
         return {'verdict':'BLOCKED','failed':[],'availability':['BTC_RESULT_UNAVAILABLE']}
@@ -113,12 +113,13 @@ def decision(main, high, externals, *, history_months, overlap, protocol):
     elif b['ci_high']<=0:
         verdict='NEGATIVE_EDGE_EVIDENCE'
     elif all(checks.values()):
-        verdict='PROVISIONAL_PASS' if overlap else 'PASS'
+        verdict='PASS' if verified_independent and not overlap else 'PROVISIONAL_PASS'
     elif failed==['positive_ci_lower'] or (all(checks[k] for k in checks if k!='any_external_positive')
                                             and len(externals)<2):
         verdict='INCONCLUSIVE'
     else:
         verdict='FAIL_GATE'
     return {'verdict':verdict,'failed':failed,'availability':below,'checks':checks,
-            'holdout':('PSEUDO_OUT_OF_SAMPLE' if overlap else 'UNVERIFIED_INDEPENDENCE'),
+            'holdout':('PSEUDO_OUT_OF_SAMPLE' if overlap else
+                       'VERIFIED_INDEPENDENT' if verified_independent else 'UNVERIFIED_INDEPENDENCE'),
             'cost_constrained':m['gross_return']>0 and m['net_return']<=0}

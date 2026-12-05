@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from ...quant.cost import ONE, ZERO, Costs, amount
 from ...quant.simulation import Book
-from .benchmarks import B0, B1, B2, B3, DTS, DTS_DCA, weekly_cashflow
+from .benchmarks import B0, B0_DCA, B1, B2, B3, DTS, DTS_DCA, weekly_cashflow
 from .strategy import closed_signals
 
 
@@ -13,10 +13,10 @@ def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, cost
     if live is not False or type(leverage) is not int or leverage != 1:
         raise ValueError('Project A is offline and unlevered')
     if (not 0 <= first < last <= len(bars)
-        or strategy not in {DTS,DTS_DCA,B0,B1,B2,B3}
+        or strategy not in {DTS,DTS_DCA,B0,B0_DCA,B1,B2,B3}
         or (strategy==B3 and (weight is None or not ZERO<=weight<=ONE))):
         raise ValueError('invalid research interval or strategy')
-    external=strategy in (B2,DTS_DCA)
+    external=strategy in (B2,DTS_DCA,B0_DCA)
     initial=ZERO if external else amount(capital)
     if not external and initial<=ZERO:
         raise ValueError('initial research capital must be positive')
@@ -33,6 +33,8 @@ def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, cost
     entry_total=ZERO
     realized=ZERO
     costs_paid=ZERO
+    fees_paid=ZERO
+    slippage_paid=ZERO
     pending=None
     acted_month=None
     contribution_bucket=ZERO
@@ -99,6 +101,8 @@ def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, cost
                         trips.append({'date':str(bar.session_date),'pnl':profit,
                                       'return':profit/entry_total,'days':(bar.session_date-basis_at_entry).days})
                 costs_paid+=fill.fee+fill.slippage
+                fees_paid+=fill.fee
+                slippage_paid+=fill.slippage
                 trades.append(asdict(fill)|{'trade_id':len(trades)+1,'run_id':run_id,'strategy_id':strategy,
                     'symbol':bar.symbol,'signal_timestamp':pending.available if eligible and strategy in (DTS,DTS_DCA) else None,
                     'signal_price':pending.price if eligible and strategy in (DTS,DTS_DCA) else None,
@@ -122,7 +126,8 @@ def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, cost
                       'position_cost_basis':book.basis,'market_value':book.quantity*bar.close,
                       'unrealized_pnl':book.quantity*bar.close-book.basis,'realized_pnl':realized,
                       'exposure':book.quantity*bar.close/nav if nav>0 else ZERO,
-                      'drawdown':ONE-indexed/peak,'flow':flow,'cost_paid':costs_paid})
+                      'drawdown':ONE-indexed/peak,'flow':flow,'cost_paid':costs_paid,
+                      'cumulative_fees':fees_paid,'cumulative_slippage':slippage_paid})
         if bar.is_tradable:
             pending=signal
         previous_nav=nav

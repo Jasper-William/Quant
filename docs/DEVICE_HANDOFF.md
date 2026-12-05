@@ -1,6 +1,8 @@
 # DOROTHY V4 跨设备交接
 
-2026-12-05 交付 V4.2–V4.4 三个独立开发分支。周一从 [草稿 PR #11](https://github.com/Jasper-William/Quant/pull/11) 的最新核验 SHA 建独立工作树，按本页步骤在备份副本上验收。祖先分别为 [V4.3 PR #10](https://github.com/Jasper-William/Quant/pull/10)、[V4.2 PR #9](https://github.com/Jasper-William/Quant/pull/9) 和 [V4.1 PR #8](https://github.com/Jasper-William/Quant/pull/8)。本机回归 169 通过。V4.1 原版写出的隔离账本经 SQLite backup 后可以由 V4.4 验证和暂停，现金与持仓保持一致。具体验收待办公室设备。 [最新 CI 状态](https://github.com/Jasper-William/Quant/pull/11/checks)
+V4.5 起，周一从 [main](https://github.com/Jasper-William/Quant/tree/main) 的同 SHA [CI](https://github.com/Jasper-William/Quant/actions?query=branch%3Amain) 已核验提交接续。
+
+历史交付记录为 2026-12-05 的 V4.2–V4.4 堆叠分支，旧设备验收以 [草稿 PR #11](https://github.com/Jasper-William/Quant/pull/11) 的核验 SHA 为基线。其历史依赖分别为 [V4.3 PR #10](https://github.com/Jasper-William/Quant/pull/10)、[V4.2 PR #9](https://github.com/Jasper-William/Quant/pull/9) 和 [V4.1 PR #8](https://github.com/Jasper-William/Quant/pull/8)。本机回归 169 通过。V4.1 原版写出的隔离账本经 SQLite backup 后可以由 V4.4 验证和暂停，现金与持仓保持一致。具体验收待办公室设备。 [最新 CI 状态](https://github.com/Jasper-William/Quant/pull/11/checks)
 
 ## V4.1 原始交接
 
@@ -13,7 +15,7 @@
 ## 2026-12-07 在 Mac mini 接续
 
 1. 在现有副本执行 `git status --short --branch`、`git branch -vv` 和 `git fetch origin --prune`，记录本地修改及未推送提交。若使用独立验证目录，先确保目标目录不存在。
-2. 核对交接时提供的完整 SHA 与 PR 最新分支头一致，打开同 SHA 的 CI。用 `git worktree add --detach <新验证目录> <核验后的完整SHA>` 检出。原工作区只有干净且可快进时才允许按原分支适用的快进规程同步。
+2. 核对交接时提供的完整 SHA 与远程 main 一致，打开同 SHA 的 CI。用 `git worktree add --detach <新验证目录> <核验后的完整SHA>` 检出。原工作区只有干净且可快进时才允许按原分支适用的快进规程同步。
 3. 在验证目录运行 `uv sync --locked --python 3.12.16` 和 `.venv/bin/pytest -q -ra`。使用仓库内独立 fixture 建一个临时工作目录，供本机回环 API、Terminal 和账本验收。
 
    ```sh
@@ -45,6 +47,6 @@ V4.3 依赖 V4.2 [PR #9](https://github.com/Jasper-William/Quant/pull/9)。新�
 
 ## V4.5 Project A 离线研究
 
-2026-12-05 在笔记本独立工作树 `Quant-v4.5` 的 `codex/v4-5-daily-trend-research` 分支交付。祖先仍为 V4.4 PR #11，V4.5 已本地提交。根据 V4.5 验收协议，GitHub 分支尚未发布。旧版 PR 的 CI 只适用于相应的旧版提交。
+V4.5 研究源头为 [已有本地交付提交](https://github.com/Jasper-William/Quant/commit/31ac614b6fc34d387bdac755d5db6a5aaba7f37f)，继承 V4.4 PR #11。仓库整合保留原提交流水。当前工程交接以 main 的 CI 为准，旧 PR 的 CI 只适用于对应旧版 SHA。
 
-先移交 V4.5 Git 提交历史、冻结预注册、时间边界及本机 `.runtime/v4_5` 研究目录。私有数据迁移和研究数据复制需分别核实来源与校验和。周一在办公室设备建立隔离工作树及环境，运行锁定依赖测试。按 V4.5 复现手册校验清单并写入一个新运行目录。原生产账户、行情数据库、服务设置与凭据无需参与。主研究结论为 `INCONCLUSIVE`，继续保留实盘禁用。[完整报告](v4.5/V45_FINAL_REPORT.md) · [复现手册](v4.5/V45_REPRODUCIBILITY.md)
+Git 中保留 V4.5 提交历史、冻结预注册和时间边界。本机 `.runtime/v4_5` 研究结果和原始快照单独核验与交接。私有数据迁移和研究数据复制需分别核实来源与校验和。周一在办公室设备建立隔离工作树及环境，运行锁定依赖测试。按 V4.5 复现手册校验清单并写入一个新运行目录。原生产账户、行情数据库、服务设置与凭据无需参与。主研究结论为 `INCONCLUSIVE`，继续保留实盘禁用。[完整报告](v4.5/V45_FINAL_REPORT.md) · [复现手册](v4.5/V45_REPRODUCIBILITY.md)

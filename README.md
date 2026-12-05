@@ -9,19 +9,19 @@ Personal Financial Data Infrastructure & Quantitative Research Platform
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V4.4 Strategy Validation（堆叠验收分支） |
+| 当前工程版本 | V4.5 Project A（现有离线研究，Python 包仍为 4.4.0） |
 | 最近验收日期 | 2026-12-05（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT 现货、BTCUSDT 永续归档、XAU/USD、美国宏观经济数据 |
-| 当前阶段 | V4.2 后端加固、V4.3 小样本数据、V4.4 探索性验证 |
-| 交易模式 | 隔离模拟与历史研究 |
-| 自动化测试 | 169 通过，1 条既有上游弃用警告 |
+| 当前阶段 | V4.5 BTC/ETH 研究已执行，黄金和真实小额执行受阻，研究判定 INCONCLUSIVE |
+| 交易模式 | 隔离模拟与历史研究。INTRADAY_PAPER_ONLY，交易台 BLOCKED，实盘禁用 |
+| V4.5 既有回归 | 179 通过，1 条上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 
 ## GitHub工程同步
 
-目标私有仓库：[Jasper-William/Quant](https://github.com/Jasper-William/Quant)。2026-12-04获用户授权后，以普通merge连接本地9个提交和远程4个提交，保留两条原始历史。详见[恢复审计记录](docs/GITHUB_INTEGRATION_RECOVERY.md)；此前GITHUB_SYNC_REPORT中的BLOCKED属于旧状态。后续开发遵循[AGENTS.md](AGENTS.md)。
+工程基线为 [Jasper-William/Quant 的 main](https://github.com/Jasper-William/Quant/tree/main)，设备交接使用通过同 SHA [CI](https://github.com/Jasper-William/Quant/actions?query=branch%3Amain) 的提交。2026-12-04 的历史整合保留于[恢复审计记录](docs/GITHUB_INTEGRATION_RECOVERY.md)。本次 V4.5 同步沿用[既有研究交付](docs/v4.5/V45_FINAL_REPORT.md)与[冻结协议](docs/v4.5/V45_PROJECT_A_PREREGISTRATION.md)，版本维护遵循 [AGENTS.md](AGENTS.md)。
 
 开发验证：`.venv/bin/pytest -q`。纯文档/Git任务不得运行安装、初始化、生产采集、服务管理或更改现有运行配置。
 

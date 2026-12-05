@@ -2,6 +2,7 @@
 
 ## V4.5 Project A
 
+- GitHub 工程整合保留既有 V4.5 研究提交及 V4 的远端 README 原提交，后续以 main 为维护基线。
 - 冻结日线 SMA200，增加离线 BTC/ETH 研究、资金流对照、统计验证、风险审计和复现流程。
 - 伪样本外研究为 INCONCLUSIVE，黄金与真实小额执行验证受数据阻塞。详见 [V4.5 报告](docs/v4.5/V45_FINAL_REPORT.md)。
 

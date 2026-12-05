@@ -19,9 +19,9 @@ class Decision:
 class Book:
     """Cash and position arithmetic shared by historical and paper execution."""
 
-    def __init__(self,initial_cash,cost=Costs(),risk=Risk()):
+    def __init__(self,initial_cash,cost=Costs(),risk=Risk(),*,allow_empty=False):
         self.initial_cash=self.cash=amount(initial_cash)
-        if self.cash<=0:
+        if self.cash<0 or (self.cash==0 and not allow_empty):
             raise ValueError('初始资金必须为正')
         self.cost,self.risk=cost,risk
         self.quantity=self.basis=self.turnover=self.total_cost=ZERO
@@ -136,6 +136,20 @@ class Book:
             return None
         order.update(status='PARTIAL' if fill.quantity<floor_step(desired,self.cost.quantity_step) else 'FILLED',
                      quantity=fill.quantity)
+        self.execute_fill(fill)
+        record=asdict(fill) | dict(order_id=order['id'],timestamp=when,signal_available_at=decision.available_at,
+                                   signal=decision.reason,cash_after=self.cash,
+                                   quantity_after=self.quantity,nav_open_after=self.nav(reference))
+        self.trades.append(record)
+        return record
+
+
+    def execute_fill(self, fill):
+        """Book one validated simulated long-only fill without placing an order."""
+        if (fill.side not in ('BUY','SELL') or fill.quantity<=ZERO or fill.price<=ZERO
+                or fill.fee<ZERO or self.cash+fill.cash_delta<ZERO
+                or (fill.side=='SELL' and fill.quantity>self.quantity)):
+            raise ValueError('invalid long-only cash fill')
         self.cash+=fill.cash_delta
         self.turnover+=fill.notional
         self.total_cost+=fill.fee+fill.slippage
@@ -151,11 +165,6 @@ class Book:
                 self.trips.append(self.trip_profit)
                 self.trip_profit=self.basis=ZERO
                 self.exit_at=None
-        record=asdict(fill) | dict(order_id=order['id'],timestamp=when,signal_available_at=decision.available_at,
-                                   signal=decision.reason,cash_after=self.cash,
-                                   quantity_after=self.quantity,nav_open_after=self.nav(reference))
-        self.trades.append(record)
-        return record
 
 
 class Replay:

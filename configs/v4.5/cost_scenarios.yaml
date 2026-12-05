@@ -1,0 +1,6 @@
+{
+  "diagnostic": {"side_bps":0,"confirmatory":false},
+  "low": {"side_bps":7.5,"confirmatory":false},
+  "main": {"side_bps":15,"confirmatory":true},
+  "high": {"side_bps":30,"confirmatory":false}
+}

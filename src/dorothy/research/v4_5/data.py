@@ -35,10 +35,11 @@ class Daily:
     is_tradable: bool
     quality_flag: str
     ingestion_timestamp: datetime
+    close_timestamp: datetime | None = None
 
     @property
     def closed_at(self):
-        return self.timestamp + DAY
+        return self.close_timestamp or self.timestamp + DAY
 
 
 def encode(value):
@@ -55,6 +56,8 @@ def serialized(value):
 def verify_daily(bars, cutoff, *, calendar=None):
     if not bars:
         raise ValueError('no daily bars')
+    if bars[0].exchange!='BINANCE' and calendar is None:
+        raise ValueError('a non-crypto venue requires its verified trading calendar')
     calendar = calendar or calendar_days
     first, last = bars[0].session_date, bars[-1].session_date
     symbol = bars[0].symbol
@@ -75,7 +78,8 @@ def verify_daily(bars, cutoff, *, calendar=None):
         values=(row.open,row.high,row.low,row.close)
         if any(not p.is_finite() or p<=0 for p in values) or not row.low<=min(row.open,row.close)<=max(row.open,row.close)<=row.high:
             raise ValueError('invalid OHLC')
-        if row.closed_at>cutoff or row.closed_at>row.ingestion_timestamp:
+        if (row.exchange!='BINANCE' and (row.close_timestamp is None or row.close_timestamp.utcoffset() is None)
+                or not row.timestamp<row.closed_at<=cutoff or row.closed_at>row.ingestion_timestamp):
             raise ValueError('unclosed candle')
         if row.volume is not None and (not row.volume.is_finite() or row.volume<0):
             raise ValueError('invalid volume')
@@ -178,6 +182,8 @@ def read_data(snapshot, market, manifest):
     for row in json.loads(payload):
         row.update(timestamp=datetime.fromisoformat(row['timestamp']),session_date=date.fromisoformat(row['session_date']),
                    ingestion_timestamp=datetime.fromisoformat(row['ingestion_timestamp']))
+        if row.get('close_timestamp') is not None:
+            row['close_timestamp']=datetime.fromisoformat(row['close_timestamp'])
         for name in ('open','high','low','close','volume'):
             if row[name] is not None:
                 row[name]=Decimal(row[name])

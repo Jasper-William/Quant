@@ -153,7 +153,7 @@ class Book:
         self.cash+=fill.cash_delta
         self.turnover+=fill.notional
         self.total_cost+=fill.fee+fill.slippage
-        if side=='BUY':
+        if fill.side=='BUY':
             self.quantity+=fill.quantity
             self.basis-=fill.cash_delta
         else:

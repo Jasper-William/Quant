@@ -10,7 +10,7 @@ from .strategy import closed_signals
 
 def simulate(bars, first, last, *, strategy=DTS, window=200, capital=10000, costs=Costs(), weight=None,
              run_id='fixture', live=False, leverage=1):
-    if live is not False or leverage != 1:
+    if live is not False or type(leverage) is not int or leverage != 1:
         raise ValueError('Project A is offline and unlevered')
     if (not 0 <= first < last <= len(bars)
         or strategy not in {DTS,DTS_DCA,B0,B1,B2,B3}

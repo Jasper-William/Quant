@@ -13,7 +13,7 @@ from .data import freeze_data, read_data, serialized
 from .execution import research_costs
 from .simulator import simulate
 from .statistics import annual, metrics, xirr
-from .validation import add_months,bootstrap,decision,freeze_windows,pair,rolling
+from .validation import add_months,bootstrap,chronological,decision,freeze_windows,pair,rolling
 from ..validation import holm
 
 
@@ -122,6 +122,10 @@ def run(repo,snapshot,windows,root):
     curves,returns,trades,benchmark_returns,cost_rows,walk,parameters,distribution=[],[],[],[],[],[],[],[]
     for market,z in ranges['markets'].items():
         data=read_data(snapshot,market,manifest)
+        expected={k:{'indices':[a,b],'first':str(data[a].session_date),'last':str(data[b-1].session_date)}
+                  for k,(a,b) in chronological(len(data)).items()}
+        if z!=expected:
+            raise ValueError('frozen split differs from registered chronological rule')
         inputs[market]=data
         dev_i=z['development']['indices']
         dev=simulate(data,*dev_i,costs=research_costs(15),run_id=ident)
@@ -153,7 +157,8 @@ def run(repo,snapshot,windows,root):
                     benchmark_returns.extend(meta|{'date':line['date'],'return':line['daily_return']} for line in sim['marks'])
                 trades.extend(meta|line for line in sim['trades'])
         start,end=z['holdout']['indices']
-        for scenario,bps in policy['costs_side_bps'].items():
+        for scenario in ('main','high','low','diagnostic'):
+            bps=policy['costs_side_bps'][scenario]
             cost=research_costs(bps)
             active=simulate(data,start,end,costs=cost,run_id=ident)
             passive=simulate(data,start,end,strategy=B3,costs=cost,weight=fixed_weight,run_id=ident)

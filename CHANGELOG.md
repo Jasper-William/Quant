@@ -1,5 +1,10 @@
 # 变更记录
 
+## V4.5 Project A
+
+- 冻结日线 SMA200，增加离线 BTC/ETH 研究、资金流对照、统计验证、风险审计和复现流程。
+- 伪样本外研究为 INCONCLUSIVE，黄金与真实小额执行验证受数据阻塞。详见 [V4.5 报告](docs/v4.5/V45_FINAL_REPORT.md)。
+
 ## V4.4 Strategy Validation
 
 - 增加不可变研究回执、日内诊断、时间依赖 Alpha/Beta 与准入裁定。

@@ -42,3 +42,9 @@ V4.3 依赖 V4.2 [PR #9](https://github.com/Jasper-William/Quant/pull/9)。新�
 ## V4.4 策略研究交接
 
 依次检出 V4.2、V4.3、V4.4 的已审提交或最终交付 SHA。V4.4 以 V4.3 的 `ee4a2740` 为父级，不要求在原工作区切换。研究使用隔离快照与账本副本，持久化预注册回执。运行 `dorothy research validation-register <协议.json> --code <核验SHA>`，再运行 `dorothy research validation-evaluate <回执ID>`。生产 SQLite 及行情服务无需迁移；Micro 原账本升级前依旧保留一致性副本。 [策略验证](V4.4_STRATEGY_VALIDATION_REPORT.md) · [准入门禁](TRADING_DESK_GATE_REVIEW.md)
+
+## V4.5 Project A 离线研究
+
+2026-12-05 在笔记本独立工作树 `Quant-v4.5` 的 `codex/v4-5-daily-trend-research` 分支交付。祖先仍为 V4.4 PR #11，V4.5 已本地提交。根据 V4.5 验收协议，GitHub 分支尚未发布。旧版 PR 的 CI 只适用于相应的旧版提交。
+
+先移交 V4.5 Git 提交历史、冻结预注册、时间边界及本机 `.runtime/v4_5` 研究目录。私有数据迁移和研究数据复制需分别核实来源与校验和。周一在办公室设备建立隔离工作树及环境，运行锁定依赖测试。按 V4.5 复现手册校验清单并写入一个新运行目录。原生产账户、行情数据库、服务设置与凭据无需参与。主研究结论为 `INCONCLUSIVE`，继续保留实盘禁用。[完整报告](v4.5/V45_FINAL_REPORT.md) · [复现手册](v4.5/V45_REPRODUCIBILITY.md)

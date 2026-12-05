@@ -1,6 +1,6 @@
-# DOROTHY CORE
 
-**个人金融数据基础设施与量化研究平台**
+
+
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
 ![Version](https://img.shields.io/badge/version-4.4.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
@@ -31,7 +31,6 @@ DOROTHY CORE 是运行在个人 Mac mini 上的 Local-first 金融数据基础�
 
 项目的长期目标是形成一套由个人控制的数据、计算、研究和决策系统，建立从市场数据到因子研究、策略验证、风险评估及模拟交易的完整闭环。系统不以保证投资收益为目标，不把 AI 预测或历史回测结果当作盈利承诺。
 
-设计原则：本地优先、模块独立、数据可追溯、计算可复现、安全默认、自动化运维、低成本迭代。
 
 ## 2. 项目生态
 

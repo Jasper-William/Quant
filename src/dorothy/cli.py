@@ -63,7 +63,10 @@ def parser():
 def main():
     args=parser().parse_args()
     try:
-        s=Settings(load_secrets=args.command not in ("factor", "research", "quant", "micro"))
+        forward_cli = args.command=='research' and args.action.startswith('forward-')
+        forward_task = args.command=='scheduler-task' and args.task=='forward'
+        s = None if forward_cli else Settings(load_secrets=not forward_task and
+                                              args.command not in ("factor", "research", "quant", "micro"))
         if args.command=='quant':
             from .quant.cli import dispatch
             output=dispatch(s,args)

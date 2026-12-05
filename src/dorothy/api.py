@@ -44,6 +44,14 @@ def create_app(settings=None):
     def docs(): return result({'schema':'/openapi.json','authentication':'Authorization: Bearer <token>'})
     @app.get('/system/status',dependencies=[Depends(auth)])
     def system_status(): return result(status(s))
+    @app.get('/research/forward/status',dependencies=[Depends(auth)])
+    def forward_status(request: Request, limit: int=Query(90,ge=1,le=180)):
+        if any(k!='limit' for k in request.query_params) or len(request.query_params.getlist('limit'))>1:
+            raise HTTPException(422,'前向查询仅接受单个 limit 参数')
+        from .research.forward.cli import default_status
+        data = default_status(s.home,limit=limit,inference=True)
+        data['scheduled'] = s.config['scheduler'].get('forward_enabled') is True
+        return result(data)
     @app.get('/system/resources',dependencies=[Depends(auth)])
     def system_resources(): return result(resources(s))
     @app.get('/data/sources',dependencies=[Depends(auth)])

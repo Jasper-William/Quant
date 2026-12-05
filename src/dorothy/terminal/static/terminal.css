@@ -84,3 +84,5 @@ tr:hover td { background: #1a2634; }
   #clock { display: none; }
   .chart { height: 250px; }
 }
+
+.mode-banner { font-weight: 600; font-size: 0.72rem; letter-spacing: 0.04em; white-space: normal; }

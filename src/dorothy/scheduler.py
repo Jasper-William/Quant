@@ -16,6 +16,14 @@ from .backup import create
 def run_task(s, task):
     schedule = s.config['scheduler']
     today = datetime.now(UTC).date()
+    if task=='forward':
+        if schedule.get('forward_enabled') is not True:
+            return {'status':'DISABLED'}
+        from .research.forward.cli import FORWARD_ROOT, Ledger, step
+        root = s.home/FORWARD_ROOT
+        if not root.is_dir():
+            return {'status':'NOT_STARTED'}
+        return step(Ledger(root),schedule.get('forward_repo',s.home))
     if task=='market':
         # Bound each restart's catch-up. Earliest unfinished day is resumed next tick.
         for source in ('binance','dukascopy'):
@@ -60,13 +68,14 @@ def run_task(s, task):
 
 TASKS = ('health','market','integrity','macro','backup','audit','report')
 BUDGETS = dict(health=15, market=240, integrity=300, macro=300, backup=900, audit=600, report=30,
-               futures=180, futures_archive=180)
+               futures=180, futures_archive=180, forward=65)
 
 
 class Supervisor:
     def __init__(self, settings):
         self.settings = settings
         self.active = None
+        self.forward_active = None
         self.position = 0
 
     def save(self, key, value):
@@ -76,6 +85,7 @@ class Supervisor:
     def step(self):
         self.save('scheduler_heartbeat', now())
         clock = time.monotonic()
+        self.step_forward(clock)
         if self.active:
             task, process, until, started = self.active
             code = process.poll()
@@ -104,7 +114,12 @@ class Supervisor:
         for shift in range(len(tasks)):
             index = (self.position + shift) % len(tasks)
             task = tasks[index]
-            interval = schedule['market'] if task == 'futures' else schedule['macro'] if task == 'futures_archive' else schedule[task]
+            if task == 'futures':
+                interval = schedule['market']
+            elif task == 'futures_archive':
+                interval = schedule['macro']
+            else:
+                interval = schedule[task]
             if time.time() - last.get('schedule:'+task, 0) < interval:
                 continue
             env = dict(os.environ, DOROTHY_HOME=str(s.home), DOROTHY_STORAGE=str(s.storage),
@@ -115,9 +130,42 @@ class Supervisor:
             self.position = (index + 1) % len(tasks)
             return
 
+    def step_forward(self, clock):
+        # The open-window worker shares the Supervisor but cannot queue behind long backups.
+        s = self.settings
+        enabled = s.config['scheduler'].get('forward_enabled') is True
+        if self.forward_active:
+            process, deadline, started = self.forward_active
+            code = process.poll()
+            if code is None and clock < deadline and enabled:
+                return
+            if code is None:
+                process.kill()
+                process.wait(timeout=5)
+            state = 'DISABLED' if not enabled else 'TIMEOUT' if code is None else 'SUCCESS' if code==0 else 'FAILED'
+            self.save('forward_scheduler_task',json.dumps({'status':state,'exit_code':code,
+                      'started_at':started,'finished_at':now()}))
+            self.save('schedule:forward',str(time.time()))
+            self.forward_active = None
+        if not enabled:
+            return
+        with s.read_db() as db:
+            last = db.execute("SELECT value FROM state WHERE key='schedule:forward'").fetchone()
+        if last and time.time()-float(last[0])<60:
+            return
+        env = {key:os.environ[key] for key in ('PATH','LANG','LC_ALL') if key in os.environ}
+        env.update(DOROTHY_HOME=str(s.home),DOROTHY_STORAGE=str(s.storage),DOROTHY_BACKUPS=str(s.backups))
+        process = subprocess.Popen((sys.executable,'-m','dorothy.cli','scheduler-task','forward'),
+                                   env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
+        started = now()
+        self.forward_active = process,clock+BUDGETS['forward'],started
+        self.save('forward_scheduler_task',json.dumps({'status':'RUNNING','started_at':started}))
+
     def close(self):
-        if self.active and self.active[1].poll() is None:
-            process = self.active[1]
+        children = ([self.active[1]] if self.active else [])+([self.forward_active[0]] if self.forward_active else [])
+        for process in children:
+            if process.poll() is not None:
+                continue
             process.terminate()
             try:
                 process.wait(timeout=5)

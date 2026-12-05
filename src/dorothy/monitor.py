@@ -21,7 +21,9 @@ def status(s):
     completed=[j for j in jobs if j['status'] in ('SUCCESS','FAILED')]
     for j in jobs:
         j['duration_seconds']=(datetime.fromisoformat(j['finished'])-datetime.fromisoformat(j['started'])).total_seconds() if j['finished'] else None
-    with s.read_db() as db: quality=db.execute("SELECT value FROM state WHERE key='last_audit'").fetchone()
+    with s.read_db() as db:
+        quality=db.execute("SELECT value FROM state WHERE key='last_audit'").fetchone()
+        forward_task=db.execute("SELECT value FROM state WHERE key='forward_scheduler_task'").fetchone()
     import json
     with s.read_db() as db: network={r['key'].split(':',1)[1]:json.loads(r['value']) for r in db.execute("SELECT key,value FROM state WHERE key LIKE 'network:%'")}
     quality=json.loads(quality[0]) if quality else None
@@ -35,4 +37,9 @@ def status(s):
     except Exception: pass
     backups=[p for p in s.backups.iterdir() if p.is_dir() and (p/'manifest.json').exists()]
     temporary=[p for p in (s.storage/'temporary').rglob('*') if p.is_file() and time.time()-p.stat().st_mtime>s.config['storage']['temporary_retention_hours']*3600]
-    return dict(backup_count=len(backups),backup_retention_warning=len(backups)>s.config['storage']['backup_keep'],stale_temporary_files=len(temporary),api_service=service,data_quality=quality,resources=resources(s),coverage=coverage(s),recent_jobs=jobs[:10],failure_rate=(sum(j['status']=='FAILED' for j in completed)/len(completed) if completed else None),scheduler_heartbeat=heartbeat[0] if heartbeat else None,network_status=network or {'status':'not_probed'},api_response_ms=latency)
+    from .research.forward.cli import default_status
+    forward = default_status(s.home,limit=1)
+    forward_health = {key:forward[key] for key in ('status','strict_forward_days','major_gaps')}
+    forward_health['scheduler_task'] = json.loads(forward_task[0]) if forward_task else None
+    forward_health['scheduled'] = s.config['scheduler'].get('forward_enabled') is True
+    return dict(forward=forward_health,backup_count=len(backups),backup_retention_warning=len(backups)>s.config['storage']['backup_keep'],stale_temporary_files=len(temporary),api_service=service,data_quality=quality,resources=resources(s),coverage=coverage(s),recent_jobs=jobs[:10],failure_rate=(sum(j['status']=='FAILED' for j in completed)/len(completed) if completed else None),scheduler_heartbeat=heartbeat[0] if heartbeat else None,network_status=network or {'status':'not_probed'},api_response_ms=latency)

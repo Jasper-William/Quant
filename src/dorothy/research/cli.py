@@ -38,9 +38,14 @@ def add_parser(root):
     command.add_argument('study',type=Path)
     command.add_argument('--code',required=True)
     sub.add_parser('validation-evaluate').add_argument('id')
+    from .forward.cli import add_parsers
+    add_parsers(sub)
 
 
 def dispatch(settings,args):
+    if args.action.startswith('forward-'):
+        from .forward.cli import dispatch as forward
+        return forward(args)
     if args.action in {'validation-register','validation-evaluate'}:
         from .validation import Study, evaluate, register
         if args.action=='validation-evaluate':

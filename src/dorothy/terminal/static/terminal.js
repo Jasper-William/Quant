@@ -4,7 +4,7 @@ const screen = document.querySelector('#screen');
 const toolbar = document.querySelector('#toolbar');
 const titles = {
   overview: '系统总览', bitcoin: '比特币现货', gold: '黄金现货报价', derivatives: '永续合约研究',
-  macro: '宏观经济', research: '金融因子实验室', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
+  macro: '宏观经济', research: '金融因子实验室', forward: 'DOROTHY Research Terminal V5.0', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
 };
 const asset = 'BINANCE:SPOT:BTCUSDT';
 const dayMs = 86400000;
@@ -14,6 +14,7 @@ const state = {
   derivatives: {days: 45, channel: 'oi_archive', limit: 100, offset: 0},
   macro: {series: 'CPIAUCSL', mode: 'archive', days: 365, offset: 0, limit: 90},
   research: {interval: '1d', snapshot: '', column: '', experiment: ''},
+  forward: {limit: 90, account: ''},
 };
 let dispose = [];
 let run = 0;
@@ -592,7 +593,68 @@ async function micro() {
   ];
 }
 
-const pages={overview,bitcoin,gold,derivatives,macro,research,warehouse,system,micro};
+function pct(value) {
+  return value === null || value === undefined ? 'N/A' : number.format(Number(value)*100)+'%';
+}
+
+async function forward() {
+  const form=state.forward;
+  const {data}=await api('/research/forward/status',{limit:form.limit});
+  const activation=data.activation || {};
+  const rows=data.accounts;
+  const account=rows.find(r=>r.id===form.account) || rows.find(r=>r.market==='BTC' &&
+    r.track==='REFERENCE_MODEL' && r.strategy==='DTS-001' && r.side_bps==='15');
+  const markets=Object.entries(data.market).map(([market,v])=>({market,...v}));
+  const marks=(account?.marks || []).map(row=>({...row,nav:Number(row.nav),drawdown:Number(row.drawdown)*100}));
+  toolbar.append(control('UTC 净值视图',String(form.limit),'select', value=>set(form,'limit',Number(value)),
+    [['30','30 日'], ['90','90 日'], ['180','180 日']]));
+  if (rows.length) toolbar.append(control('查看虚拟账户',account?.id,'select',value=>set(form,'account',value),
+    rows.map(row=>[row.id,row.id])));
+  const benchmarkRows=(group)=>rows.filter(r=>r.group===group && r.side_bps==='15');
+  const benchmarkColumns=[['市场','market'],['轨道','track'],['规则','strategy'],['投入 USDT','contributions'],
+    ['期末 USDT',row=>row.metrics?.terminal_mark ?? 'N/A'],['TWR',row=>pct(row.metrics?.twr)],
+    ['XIRR',row=>pct(row.metrics?.xirr)],['回撤',row=>pct(row.metrics?.max_drawdown)],
+    ['净盈亏 USDT',row=>row.metrics?.net_profit ?? 'N/A']];
+  const attributionRows=markets.map(row=>({market:row.market,...row.alpha_beta}));
+  const rolling=markets.find(v=>v.market==='BTC')?.alpha_beta.rolling?.['90']?.points || [];
+  return [
+    cards([['研究判定',data.verdict,'沿用 DTS-001 冻结协议'],
+      ['正式有效日',data.strict_forward_days,`缺口 ${data.major_gaps} · REPLAY ${data.replay_days || 0} 日`],
+      ['任务运行',data.scheduled?'配置允许':'DISABLED','生产切换需独立授权']]),
+    panel('Forward Research',cards([
+      ['激活时间',activation.activated_at?utc(activation.activated_at):'NOT_STARTED',activation.mode || 'N/A'],
+      ['合格日 / 目标',activation.first_eligible_session || 'N/A',activation.target_date || 'N/A'],
+      ['前向协议',data.registration_id?data.registration_id.slice(0,12):'N/A',data.protocol_hash || 'N/A']]),
+      table([['市场','market'],['数据','data_status'],['决策 UTC',r=>r.decision?.recorded_at?utc(r.decision.recorded_at):'N/A'],
+        ['DTS-001 信号',r=>r.decision?.target===1?'LONG':r.decision?.target===0?'FLAT':'NO_TRADE'],
+        ['原因',r=>r.decision?.target===null?'WARMUP_INSUFFICIENT':r.last_error?.reason || (r.decision?'—':'无冻结决策')],
+        ['30 日等效区块','equivalent_blocks']],
+        markets,'NOT_STARTED · 尚无正式或隔离观察')),
+    panel('Paper Portfolio',table([['账户','id'],['币种','currency'],['现金','cash'],['数量','position'],
+      ['完整往返','completed_round_trips'],['状态','status']],rows,'N/A · 暂无虚拟账户')),
+    plot(account?`净值 · ${account.id}`:'虚拟账户净值',marks,{time:'date',field:'nav',unit:'USDT · UTC',step:dayMs}),
+    plot('虚拟账户回撤',marks,{time:'date',field:'drawdown',unit:'% · UTC',step:dayMs}),
+    panel('账户流水',table([['UTC 日期','date'],['净值 USDT','nav'],['现金流 USDT','flow'],['累计费','fee_paid'],
+      ['未实现盈亏','unrealized_pnl'],['已实现盈亏','realized_pnl']],marks.slice(-30),'N/A · 无估值记录')),
+    panel('Benchmark Lab · 固定本金',table(benchmarkColumns,benchmarkRows('FIXED_CAPITAL'),'N/A')),
+    panel('Benchmark Lab · 等周现金流',table(benchmarkColumns,benchmarkRows('MATCHED_WEEKLY'),'N/A')),
+    panel('Alpha/Beta Lab',table([['市场','market'],['市场代理','proxy'],['日 Alpha','alpha_daily'],['Beta','beta'],
+      ['Alpha / Beta CI',r=>r.inference?`${r.inference.alpha_ci.join(' / ')} · ${r.inference.beta_ci.join(' / ')}`:'N/A'],
+      ['R²','r_squared'],['残差日波动','residual_daily_volatility'],['样本','n']],attributionRows,'N/A · 无配对收益'),
+      table([['候选','factor_id'],['研究状态','status'],['实证','trial_status'],
+        ['约束','known_limitations']],data.candidate_factors)),
+    plot('BTC 90 日滚动 Beta',rolling,{time:'last',field:'beta',unit:'Beta · UTC'}),
+    plot('BTC 90 日滚动 Alpha',rolling,{time:'last',field:'alpha_daily',unit:'日截距 · UTC'}),
+    panel('Cost & Risk',notice('主参考成本 15 bp 单边／30 bp 往返。在线轨另记录观察到的价差。现货强平距离 N/A。'),
+      table([['档位 CNY','initial_cny'],['可用 USDT','converted_usdt'],['执行状态','status']],data.small_cny),
+      notice(data.capital_100+' · '+data.capital_feasibility)),
+    panel('Evidence & System Health',cards([['账本尾哈希',data.ledger?.head_hash || 'N/A',data.ledger?.anchor_status || 'N/A'],
+      ['黄金','BLOCKED','缺合规连续工具数据'],['备份锚点','LOCAL_HASH_CHAIN_ONLY','本机 CLI 可独立复验快照']]),
+      table([['市场','market'],['UTC 日','session'],['轨道','track'],['原因','reason']],data.gaps || [],'暂无记录')),
+  ];
+}
+
+const pages={overview,bitcoin,gold,derivatives,macro,research,warehouse,system,micro,forward};
 
 async function render() {
   const ticket=++run;

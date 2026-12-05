@@ -76,7 +76,7 @@ try {
     ['overview','数据覆盖','OVERVIEW'],['bitcoin','真实现货行情','BITCOIN'],
     ['gold',useArchive?'HISTORICAL_SAMPLE':'历史报价','GOLD'],['derivatives','持仓量归档及快照','DERIVATIVES'],
     ['macro','观测与版本',null],['research',useArchive?'24 个预设组合':'已注册因子','RESEARCH'],
-    ['warehouse','SQLite 元数据',null],['system','任务与失败明细',null],
+    ['forward','Forward Research',null],['warehouse','SQLite 元数据',null],['system','任务与失败明细',null],
   ];
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await cdp('Page.navigate',{url:address});
@@ -105,6 +105,15 @@ try {
       throw new Error(path+': '+String(visible));
     }
     assert.equal(await js("document.querySelector('#screen').innerText.startsWith('ERROR')"),false);
+    if (path==='forward') {
+      assert.ok(await js("document.body.innerText.includes('LIVE DISABLED')"));
+      if (process.env.DOROTHY_EXPECT_FORWARD_REPLAY==='1') {
+        assert.ok(await js("document.querySelector('#screen').innerText.includes('REPLAY_ONLY')"));
+        assert.ok(await js("!!document.querySelector('#screen canvas.chart')"));
+      } else {
+        assert.ok(await js("document.querySelector('#screen').innerText.includes('NOT_STARTED')"));
+      }
+    }
     if (filename && output) {
       await mkdir(output,{recursive:true,mode:0o700});
       await delay(220);

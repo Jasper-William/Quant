@@ -1,5 +1,9 @@
 # 变更记录
 
+## V4.4 Strategy Validation
+
+- 增加不可变研究回执、日内诊断、时间依赖 Alpha/Beta 与准入裁定。
+
 ## V4.3 Data Expansion
 
 - 增加分场所的研究数据快照、时点可见性、连续聚合和状态覆盖。

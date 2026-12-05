@@ -34,9 +34,20 @@ def add_parser(root):
     command.add_argument('snapshot')
     command.add_argument('--as-of',type=datetime.fromisoformat,required=True)
     command.add_argument('--mode',choices=('strict','estimate'),default='strict')
+    command=sub.add_parser('validation-register')
+    command.add_argument('study',type=Path)
+    command.add_argument('--code',required=True)
+    sub.add_parser('validation-evaluate').add_argument('id')
 
 
 def dispatch(settings,args):
+    if args.action in {'validation-register','validation-evaluate'}:
+        from .validation import Study, evaluate, register
+        if args.action=='validation-evaluate':
+            return evaluate(settings,args.id)
+        if args.study.stat().st_size>65536:
+            raise ValueError('study file exceeds size limit')
+        return register(settings,Study.model_validate_json(args.study.read_bytes()),args.code)
     if args.action=='data-readiness':
         from .point_in_time import readiness
         return readiness(settings)

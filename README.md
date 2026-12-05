@@ -313,6 +313,8 @@ V4 扩展分支新增 BTC/ETH 小额模拟、120–180 分钟会话、组合风�
 
 V4.2 加固参见 [金融模型与安全](docs/V4.2_HARDENING_REPORT.md)。可用证据和阶段依赖见 [审计追踪](docs/V4_AUDIT_TRACEABILITY.md)。
 
+V4.3 与 V4.4 状态见 [数据覆盖](docs/V4.3_DATA_REPORT.md) 和 [策略验证](docs/V4.4_STRATEGY_VALIDATION_REPORT.md)。交易台依赖 [原始门禁复核](docs/TRADING_DESK_GATE_REVIEW.md)。
+
 ### V5.0 — DOROTHY AGENT
 
 目标：使用 AI 辅助金融研究、数据质量检查和报告生成。

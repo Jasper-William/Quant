@@ -34,3 +34,7 @@ GitHub 和源码 ZIP 用于工程交接。生产行情、模拟账户状态、�
 ## V4.3 公开档案与时点
 
 V4.3 依赖 V4.2 [PR #9](https://github.com/Jasper-William/Quant/pull/9)。新格式复用写锁和 Bronze，Gold 新建独立研究快照目录，无生产数据库 schema 迁移。Git 工作树只有代码和文档。Mac mini 复制任何档案前需核对许可与校验和，先在隔离根目录用 `dorothy research data-readiness` 和 `pit-regime` 复验。 [实际覆盖](V4.3_DATA_REPORT.md)
+
+## V4.4 策略研究交接
+
+依次检出 V4.2、V4.3、V4.4 的已审提交或最终交付 SHA。V4.4 以 V4.3 的 `ee4a2740` 为父级，不要求在原工作区切换。研究使用隔离快照与账本副本，持久化预注册回执。运行 `dorothy research validation-register <协议.json> --code <核验SHA>`，再运行 `dorothy research validation-evaluate <回执ID>`。生产 SQLite 及行情服务无需迁移；Micro 原账本升级前依旧保留一致性副本。 [策略验证](V4.4_STRATEGY_VALIDATION_REPORT.md) · [准入门禁](TRADING_DESK_GATE_REVIEW.md)

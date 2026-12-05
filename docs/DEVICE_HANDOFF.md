@@ -1,4 +1,8 @@
-# DOROTHY V4.1 跨设备交接
+# DOROTHY V4 跨设备交接
+
+2026-12-05 交付 V4.2–V4.4 三个独立开发分支。周一从 [草稿 PR #11](https://github.com/Jasper-William/Quant/pull/11) 的最新核验 SHA 建独立工作树，按本页步骤在备份副本上验收。祖先分别为 [V4.3 PR #10](https://github.com/Jasper-William/Quant/pull/10)、[V4.2 PR #9](https://github.com/Jasper-William/Quant/pull/9) 和 [V4.1 PR #8](https://github.com/Jasper-William/Quant/pull/8)。本机回归 169 通过。V4.1 原版写出的隔离账本经 SQLite backup 后可以由 V4.4 验证和暂停，现金与持仓保持一致。具体验收待办公室设备。 [最新 CI 状态](https://github.com/Jasper-William/Quant/pull/11/checks)
+
+## V4.1 原始交接
 
 2026-12-04 北京时间。开发仓库为私有 `Jasper-William/Quant`，默认分支 `main`。V4.1 使用 `codex/v4-1-micro-quant`，目标基线为 `codex/v4-quant` 的 `f3473e5fc08b9ba3acbfe87cbe9c9d91fa002bda`。V4 PR #7 依赖 V3 PR #6，向下依赖开放的 PR #1–#5。V4 分支包含 `main` 的 `74ac0e44fe2bde820ace57c2a0b5a17edc484f9a` 并领先 16 个提交。[基线 PR](https://github.com/Jasper-William/Quant/pull/7) · [基线 CI](https://github.com/Jasper-William/Quant/actions/runs/47308887276)
 

@@ -10,7 +10,7 @@
 | PROVISIONAL-04 | C 成本 | 往返成本、各项预算及隔离预检。20x 费用占亏损的流水不存在于当前证据 | 工程 PASS，旧案 NOT_REPRODUCIBLE |
 | PROVISIONAL-05 | C 风险 | 起始净值双侧熔断、峰值回撤、50x/100x 压力门禁。79% 分母和数据待证实 | 工程 PASS，旧案 NOT_REPRODUCIBLE |
 | PROVISIONAL-06 | A 策略 | 固定事件型与状态型入口 ID，因果与重复信号用例。A/B/C 原始快照与完整流水缺失 | 工程 PASS，净优势 BLOCKED |
-| PROVISIONAL-07 | D 数据 | 数据依赖表、历史覆盖、时点、许可和长历史 | [数据依赖](V4.2_DATA_REQUIREMENTS.md) |
+| PROVISIONAL-07 | D 数据 | 数据依赖表、历史覆盖、时点、许可和长历史 | PARTIAL，10 份真实档案已核验，严格时点与真实执行不足 |
 | PROVISIONAL-08 | E 交接 | PR #1–#8 为既有堆叠；main 正式集成需授权。设备备份及恢复证据待 Mac mini | MERGE_BLOCKED / DEFERRED_MAC_VALIDATION |
 
 ## 8 项 P0 原始门禁
@@ -20,3 +20,5 @@
 ## 7 条原始交易台要求
 
 从附件可知默认 Paper 且开启成本、常驻成本与盈亏平衡及强平距离、净值连续、显示空仓原因、冻结会话与生成回执共五个主题。其余两条未知。等待原始要求和用户发布授权。
+
+已核对 [V4.3 真实归档](V4.3_DATA_REPORT.md) 与 [V4.4 预登记结果](V4.4_STRATEGY_VALIDATION_REPORT.md)。交易台仍为 BLOCKED。

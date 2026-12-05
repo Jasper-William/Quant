@@ -3,19 +3,19 @@
 **个人金融数据基础设施与量化研究平台**
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-4.1.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+![Version](https://img.shields.io/badge/version-4.4.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V4.1 Micro Quant（独立验收分支） |
-| 最近验收日期 | 2026-12-04（北京时间） |
+| 当前工程版本 | V4.4 Strategy Validation（堆叠验收分支） |
+| 最近验收日期 | 2026-12-05（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT 现货、BTCUSDT 永续归档、XAU/USD、美国宏观经济数据 |
-| 当前阶段 | CORE 修复已验证，V1.2 黄金数据部分可用，V2.0 本机 Terminal 已隔离验证 |
+| 当前阶段 | V4.2 后端加固、V4.3 小样本数据、V4.4 探索性验证 |
 | 交易模式 | 隔离模拟与历史研究 |
-| 自动化测试 | 115 passed，1 条既有上游弃用警告 |
+| 自动化测试 | 169 通过，1 条既有上游弃用警告 |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 

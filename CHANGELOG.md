@@ -1,5 +1,10 @@
 # 变更记录
 
+## V5.0 Evidence Engine
+
+- 新增冻结前向、双轨模拟、证据链、恢复、固定 Alpha/Beta 归因及两个相互隔离的候选诊断。
+- 本机 Terminal 支持前向研究只读视图。正式实验、调度生产激活和实盘仍关闭。[V5.0 交付报告](docs/v5.0/V50_RELEASE_REPORT.md)
+
 ## V4.5 Project A
 
 - GitHub 工程整合保留既有 V4.5 研究提交及 V4 的远端 README 原提交，后续以 main 为维护基线。

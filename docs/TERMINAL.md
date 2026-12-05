@@ -28,3 +28,7 @@ Terminal 是现有 FastAPI 同源提供的本机只读界面。静态 HTML、CSS
 ## 验证
 
 `tests/terminal_browser.mjs` 需要支持 WebSocket 的 Node 和本机 Chrome/Chromium。将 `DOROTHY_TERMINAL_TEST_HOME` 指向受保护的隔离测试目录，可通过 `DOROTHY_TERMINAL_URL` 指定该测试实例的回环 URL。CI 使用 `tests/terminal_browser_fixture.py` 创建合成隔离库。真实数据截图由 Mac mini 上的隔离还原副本生成。详见 [V2.0 集中验收](V2.0_RELEASE_REPORT.md)。
+
+## V5.0 前向研究视图
+
+沿用现有同源登录与回环服务。新增只读模拟组合、基准、归因和证据展示。[V5.0 指南](v5.0/V50_TERMINAL_GUIDE.md)

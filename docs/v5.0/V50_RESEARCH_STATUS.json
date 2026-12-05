@@ -1,0 +1,16 @@
+{
+  "project_a_historical_verdict": "INCONCLUSIVE",
+  "forward_protocol_definition": "FROZEN",
+  "forward_activation": "NOT_STARTED",
+  "formal_forward_days": 0,
+  "target_date": null,
+  "strict_oi_status": "STRICT_PIT_BLOCKED",
+  "residual_momentum_status": "IMPLEMENTED_DIAGNOSTIC",
+  "gold_status": "BLOCKED",
+  "capital_100_gate": "capital-v4.2-pending-muse",
+  "execution_feasibility": "EXECUTION_FEASIBILITY_BLOCKED",
+  "independent_anchor": "NOT_CONFIGURED",
+  "device": "DEFERRED_MAC_VALIDATION",
+  "production": "NOT_PERFORMED",
+  "live_trading": "DISABLED"
+}

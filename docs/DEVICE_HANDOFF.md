@@ -50,3 +50,7 @@ V4.3 依赖 V4.2 [PR #9](https://github.com/Jasper-William/Quant/pull/9)。新�
 V4.5 研究源头为 [已有本地交付提交](https://github.com/Jasper-William/Quant/commit/31ac614b6fc34d387bdac755d5db6a5aaba7f37f)，继承 V4.4 PR #11。仓库整合保留原提交流水。当前工程交接以 main 的 CI 为准，旧 PR 的 CI 只适用于对应旧版 SHA。
 
 Git 中保留 V4.5 提交历史、冻结预注册和时间边界。本机 `.runtime/v4_5` 研究结果和原始快照单独核验与交接。私有数据迁移和研究数据复制需分别核实来源与校验和。周一在办公室设备建立隔离工作树及环境，运行锁定依赖测试。按 V4.5 复现手册校验清单并写入一个新运行目录。原生产账户、行情数据库、服务设置与凭据无需参与。主研究结论为 `INCONCLUSIVE`，继续保留实盘禁用。[完整报告](v4.5/V45_FINAL_REPORT.md) · [复现手册](v4.5/V45_REPRODUCIBILITY.md)
+
+## V5.0 Evidence Engine 接续
+
+保留 V4.5 冻结文件和所有本机旧账本。先在独立副本检出 GitHub main 核验提交，完成锁定测试和 V5.0 只读检查。V5.0 使用独立研究根，原生产库无迁移步骤。正式 T0、FileVault、异盘恢复及服务切换仍待独立验收。[操作与复现](v5.0/V50_REPRODUCIBILITY.md)

@@ -96,3 +96,7 @@ Funding 冻结了 60 个月包和 1,826 根现货日线。严格时点无可配�
 ## 2026-12-05 GitHub 历史整合
 
 以通过同 SHA CI 的 main 作为工程和设备接续基线。合并保留 V4 远端 README 两个原始提交与 V4.5 已有提交。研究判定继续为 INCONCLUSIVE，交易台 BLOCKED，实盘禁用。既有研究运行记录对应各自的冻结代码版本。
+
+## V5.0 Evidence Engine
+
+只读 Terminal、隔离前向回放和账本恢复已验证。既有 DTS-001 历史结论仍为 INCONCLUSIVE，新增正式前向为 NOT_STARTED。Mac mini 仍待验收。[交付](v5.0/V50_RELEASE_REPORT.md)

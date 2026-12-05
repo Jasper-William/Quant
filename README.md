@@ -3,19 +3,19 @@
 
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-4.4.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+![Version](https://img.shields.io/badge/version-5.0.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V4.5 Project A（现有离线研究，Python 包仍为 4.4.0） |
+| 当前工程版本 | V5.0 Evidence Engine |
 | 最近验收日期 | 2026-12-05（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT 现货、BTCUSDT 永续归档、XAU/USD、美国宏观经济数据 |
-| 当前阶段 | V4.5 BTC/ETH 研究已执行，黄金和真实小额执行受阻，研究判定 INCONCLUSIVE |
+| 当前阶段 | V5.0 已完成隔离工程验证，正式前向实验 NOT_STARTED，V4.5 历史研究 INCONCLUSIVE |
 | 交易模式 | 隔离模拟与历史研究。INTRADAY_PAPER_ONLY，交易台 BLOCKED，实盘禁用 |
-| V4.5 既有回归 | 179 通过，1 条上游弃用警告 |
+| 工程验收 | [V5.0 测试记录](docs/v5.0/V50_TEST_REPORT.md) |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 
@@ -314,7 +314,11 @@ V4.2 加固参见 [金融模型与安全](docs/V4.2_HARDENING_REPORT.md)。可�
 
 V4.3 与 V4.4 状态见 [数据覆盖](docs/V4.3_DATA_REPORT.md) 和 [策略验证](docs/V4.4_STRATEGY_VALIDATION_REPORT.md)。交易台依赖 [原始门禁复核](docs/TRADING_DESK_GATE_REVIEW.md)。
 
-### V5.0 — DOROTHY AGENT
+### V5.0 — DOROTHY Evidence Engine
+
+冻结前向协议、连续模拟账户、证据账本、归因研究和只读 Terminal 已纳入本版。Mac mini 生产运行待独立授权。[交付报告](docs/v5.0/V50_RELEASE_REPORT.md) · [隔离复现](docs/v5.0/V50_REPRODUCIBILITY.md)
+
+### 早期 DOROTHY AGENT 路线记录
 
 目标：使用 AI 辅助金融研究、数据质量检查和报告生成。
 

@@ -1,0 +1,20 @@
+{
+  "study": "PROJECT_A_DTS_001",
+  "spec_sha256": "9e9f16d29d238e4dce8b5ab0d17e572967ef274f177aac92ff4ba9bb406b082e",
+  "primary": "BTC",
+  "external": ["ETH", "GOLD"],
+  "boundary_utc": "2026-12-05T00:00:00+00:00",
+  "candidate_start": {"BTC":"2010-01-01","ETH":"2015-01-01","GOLD":"2004-01-01"},
+  "fallback_series": {"BTC":"BINANCE:SPOT:BTCUSDT","ETH":"BINANCE:SPOT:ETHUSDT","GOLD":"XAUUSD"},
+  "splits": [60, 20, 20],
+  "knowledge_boundary": "2026-12-04",
+  "strategy": {"sma":200,"side":"LONG_FLAT","leverage":1,"max_weight":1,"signal":"completed close > SMA","fill":"next eligible session open"},
+  "costs_side_bps": {"diagnostic":0,"low":7.5,"main":15,"high":30},
+  "benchmark": {"cash_rate":0,"dca_weekday":0,"dca_deposit":1,"exposure":"development mean daily closing exposure, main cost","rebalance":"initial and first valid monthly open"},
+  "walk_forward": {"reference_months":36,"forward_months":12,"step_months":12},
+  "bootstrap": {"reps":10000,"seed":42,"main_block":30,"sensitivity_blocks":[14,60],"confidence":0.95},
+  "diagnostic_windows": [100,150,200,250],
+  "capital_cny": [100,200,300,500,1000,5000,10000],
+  "gates": {"holdout_min_months":24,"minimum_round_trips":10,"minimum_blocks":20,"max_drawdown":0.35,"mean_net_excess_min_exclusive":0,"ci_lower_min_exclusive":0,"profit_factor_min_exclusive":1,"high_cost_positive":true,"external_positive_count":1},
+  "safety": {"LIVE_TRADING_ENABLED":false,"ORDER_EXECUTION_ENABLED":false,"RESEARCH_MODE":true,"MAX_LEVERAGE":1.0,"SHORT_ENABLED":false,"MARGIN_ENABLED":false}
+}

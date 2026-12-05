@@ -1,0 +1,10 @@
+{
+  "created_at": "2026-12-05T13:28:37.109187+00:00",
+  "audit_commit": "126d318af31d79ed7921dee92854d85b5c6499ae",
+  "files": {
+    "docs/v4.5/V45_PROJECT_A_PREREGISTRATION.md": "fdbbb587950a20a5f0bd6464af461c0134286a6fb2e15bc750aaa1b9e79c71d5",
+    "configs/v4.5/project_a_preregistration.yaml": "8aa80293dca823d3d278b5358d54e6341e4124a97e09a93417b988d51f9dbc12"
+  },
+  "range_rule": "eligible verified data before 2026-12-05 UTC; chronological splits frozen before returns",
+  "registration_id": "e609ec48c7300674bf3fa94990d7bf24724fc24bbbe8f51cc41d24611971a998"
+}

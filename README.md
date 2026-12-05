@@ -311,6 +311,8 @@ V4 的本机现货历史回放、成本、风险、绩效归因及公开报价�
 
 V4 扩展分支新增 BTC/ETH 小额模拟、120–180 分钟会话、组合风险及逐仓压力研究。使用 `dorothy micro --help` 查看 CLI，并在本地 Terminal 打开“模拟组合”。真实市场证据和 Mac mini 接续条件参见 [集中验收](docs/MICRO_QUANT_REPORT.md) 与 [设备交接](docs/DEVICE_HANDOFF.md)。
 
+V4.2 加固参见 [金融模型与安全](docs/V4.2_HARDENING_REPORT.md)。可用证据和阶段依赖见 [审计追踪](docs/V4_AUDIT_TRACEABILITY.md)。
+
 ### V5.0 — DOROTHY AGENT
 
 目标：使用 AI 辅助金融研究、数据质量检查和报告生成。

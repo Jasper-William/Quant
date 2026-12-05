@@ -18,7 +18,7 @@ def step(ledger, key, instrument, historical, *, fetch=public_quote):
     if (session is None or state.account.config.evidence != 'PUBLIC'
             or session.config.purpose != 'PAPER' or session.status in {'ENDED', 'LIQUIDATED'}):
         raise Rejected('PUBLIC_PAPER_SESSION_REQUIRED')
-    if (historical.get('status') != 'COMPLETE' or historical.get('evidence') != 'EXPLORATORY'
+    if (historical.get('model_version') == '4.1' or historical.get('status') != 'COMPLETE' or historical.get('evidence') != 'EXPLORATORY'
             or historical.get('account_evidence') != 'PUBLIC' or historical.get('reconciliation') != 'PASS'
             or historical.get('snapshot') != session.config.data_version
             or instrument not in historical.get('quotes', ())

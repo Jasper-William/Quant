@@ -4,6 +4,7 @@ import json
 from hashlib import sha256
 from random import Random
 from statistics import median
+from typing import Literal
 
 from pydantic import Field, field_validator
 
@@ -31,6 +32,7 @@ class Protocol(Model):
     starts: tuple[datetime, ...] = Field(min_length=1, max_length=100)
     minutes: int = Field(ge=120, le=180)
     label: str = Field(min_length=1, max_length=160)
+    model_version: Literal['4.1', '4.2'] = '4.2'
     sample: str = Field(pattern=r'^(SYNTHETIC|EXPLORATORY)$')
 
     @field_validator('starts')
@@ -145,7 +147,7 @@ def replay(protocol, source_bytes):
                 raise ValueError('session differs from preregistration')
             starts.append(stamp)
         previous = state.session.status if state.session else None
-        state, entry = Engine(state, stamp).apply(key, action, body)
+        state, entry = Engine(state, stamp, hardened=protocol.model_version != '4.1').apply(key, action, body)
         if state.session and state.session.status in TERMINAL and previous not in TERMINAL:
             results.append(overview(state)['performance'])
         for flow in entry:
@@ -168,7 +170,7 @@ def replay(protocol, source_bytes):
     risk_stop = sum(flow['type'] == 'RISK' and flow.get('state') == 'RISK_STOPPED' for flow in flows)
     return {'status': 'COMPLETE' if len(results) == len(starts) else 'UNRESOLVED',
             'evidence': protocol.sample, 'snapshot': protocol.snapshot,
-            'reconciliation': 'PASS', 'account_evidence': state.account.config.evidence if state.account else None,
+            'model_version': protocol.model_version, 'reconciliation': 'PASS', 'account_evidence': state.account.config.evidence if state.account else None,
             'quotes': sorted(state.rules),
             'overlapping_windows': any(b-a < timedelta(minutes=protocol.minutes) for a,b in zip(starts, starts[1:])),
             'sessions': results, 'account': overview(state),

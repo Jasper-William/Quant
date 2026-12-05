@@ -9,6 +9,7 @@ from pydantic import Field
 from .book import Rejected, projected_costs
 from .models import AccountConfig, Identifier, Leg, Model, SessionConfig
 from .portfolio import stress
+from .policy import cost_preflight
 from .research import overview
 from .session import Engine
 from .store import Ledger, canonical, ledger_path
@@ -96,6 +97,8 @@ def mount_micro(app, settings, auth, terminal):
         adverse = {key: -engine.limits.stress_move if value > 0 else engine.limits.stress_move
                    for key,value in notionals.items()}
         return response({'decision': 'ALLOW', 'plans': plans, 'metrics': metrics,
+                         'preflight': [cost_preflight(plan,engine.state.quotes[plan.rule.id],engine.account,
+                                                      engine.limits,quotes=engine.state.quotes) for plan in plans],
                          'projected_gross': metrics['gross'] + sum(abs(value) for value in notionals.values()),
                          'projected_net': metrics['net'] + sum(notionals.values()),
                          'cost_scenarios': [projected_costs(plan,engine.state.quotes[plan.rule.id],

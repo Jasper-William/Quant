@@ -49,6 +49,7 @@ class Position(Model):
     funding: Decimal = ZERO
     entry_fees: Decimal = ZERO
     closed_net: Decimal = ZERO
+    changed_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def signed(self, price):
         return self.plan.leg.direction.sign * self.quantity * self.plan.rule.multiplier * price
@@ -113,14 +114,20 @@ def mark(rule, quote):
     return quote.mark if rule.perpetual else quote.mid
 
 
-def tier_for(rule, notional):
-    return next((tier for tier in rule.tiers if notional <= tier.max_notional), None)
+def tier_for(rule, notional, quantity=None):
+    return rule.tier(notional, quantity)
+
+
+def initial_margin(rule, notional, quantity, leverage):
+    tier = tier_for(rule, notional, quantity)
+    mandated = tier.initial if tier is not None and tier.initial is not None else ZERO
+    return notional * max(ONE / leverage, mandated) if mandated else notional / leverage
 
 
 def maintenance(position, price):
     rule = position.plan.rule
     notional = abs(position.signed(price))
-    tier = tier_for(rule, notional)
+    tier = tier_for(rule, notional, position.quantity)
     if tier is None:
         return None
     return max(ZERO, notional * tier.maintenance - tier.deduction)
@@ -165,15 +172,15 @@ def estimate(leg: Leg, rule: Instrument, quote: Quote, limits: Limits) -> Plan:
         raise Rejected('PRICE_BELOW_TICK')
     quantity = floor_step(leg.notional / (price * rule.multiplier), rule.quantity_step)
     notional = quantity * price * rule.multiplier
-    if quantity <= ZERO or notional < rule.min_notional:
+    if quantity <= ZERO or quantity < (rule.min_quantity or ZERO) or notional < rule.min_notional:
         raise Rejected('BELOW_MINIMUM_ORDER')
     if rule.perpetual:
-        tier = tier_for(rule, notional)
+        tier = tier_for(rule, notional, quantity)
         if tier is None or leg.leverage > tier.leverage:
             raise Rejected('LEVERAGE_TIER_EXCEEDED')
     if leg.stop_loss is not None and (leg.stop_loss - price) * leg.direction.sign >= ZERO:
         raise Rejected('STOP_LOSS_WRONG_SIDE')
-    margin = notional / leg.leverage
+    margin = initial_margin(rule, notional, quantity, leg.leverage)
     exit_price = executable_price(rule, quote, leg.direction.execution(closing=True))
     exit_price = max(exit_price, price) * (ONE + limits.stress_move)
     fees = (price + exit_price) * quantity * rule.multiplier * rule.taker
@@ -236,7 +243,7 @@ def projected_costs(plan, quote, principal):
 
 def position_status(position, quote):
     price = mark(position.plan.rule, quote) if quote else None
-    marked = price if price is not None else position.entry
-    return {'price': marked, 'mark_status': 'AVAILABLE' if price is not None else 'UNAVAILABLE',
-            'notional': position.signed(marked), 'unrealized': position.pnl(marked),
-            'maintenance': maintenance(position, marked) if position.plan.rule.perpetual and price is not None else None}
+    return {'price': price, 'mark_status': 'AVAILABLE' if price is not None else 'UNAVAILABLE',
+            'notional': position.signed(price) if price is not None else None,
+            'unrealized': position.pnl(price) if price is not None else None,
+            'maintenance': maintenance(position, price) if position.plan.rule.perpetual and price is not None else None}

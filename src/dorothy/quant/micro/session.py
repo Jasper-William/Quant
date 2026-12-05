@@ -6,9 +6,11 @@ from pydantic import Field
 from ..cost import ONE, ZERO, floor_step
 from .book import (
     Account, Order, Position, Rejected, authorize, estimate, executable_price,
-    maintenance, mark, qualified, tier_for,
+    initial_margin, maintenance, mark, qualified, tier_for,
 )
 from .models import AccountConfig, Funding, Instrument, Leg, Model, Quote, Rebalance, SessionConfig
+
+from .policy import capital_admission, cost_preflight, risk_circuit
 
 TERMINAL = frozenset({'ENDED', 'LIQUIDATED'})
 ENTRY = frozenset({'READY', 'RUNNING', 'NO_TRADE'})
@@ -56,12 +58,14 @@ class State(Model):
 
 
 class Engine:
-    def __init__(self, state, now):
+    def __init__(self, state, now, *, hardened=True):
         if state.at is not None and now < state.at:
             raise Rejected('EVENT_TIME_REVERSED')
         self.state = state
         self.now = now
         self.flows = []
+        self.hardened = hardened
+        self.event_id = None
 
     @property
     def account(self):
@@ -85,6 +89,8 @@ class Engine:
         self.set_state(session=self.session.model_copy(update=change))
 
     def log(self, kind, **details):
+        if self.hardened and self.event_id is not None:
+            details = {'flow_id': f'{self.event_id}:{len(self.flows)+1}', 'observed_at': self.now, **details}
         self.flows.append({'type': kind, **details})
 
     def cancel(self, reason):
@@ -205,8 +211,19 @@ class Engine:
         self.review_risk()
         if self.session.close_after:
             raise Rejected(self.session.reason)
+        if self.hardened:
+            capital_admission(self.account)
+            if self.session.config.purpose == 'PAPER' and self.account.config.evidence == 'PUBLIC':
+                if self.limits.circuit is None:
+                    raise Rejected('VERSIONED_RISK_POLICY_REQUIRED')
+                raise Rejected('INTRADAY_PAPER_ADMISSION_EVIDENCE_MISSING')
         if self.session.orders + len(legs) > self.limits.max_trades:
             raise Rejected('ORDER_COUNT_BUDGET')
+        if self.hardened:
+            current_rules = {position.plan.rule.id: position.plan.rule for position in self.account.positions.values()}
+            current_rules.update({order.plan.rule.id: order.plan.rule for order in self.account.orders.values()})
+            for key, rule in current_rules.items():
+                qualified(rule, self.state.quotes.get(key), self.now, self.limits, self.account.config.evidence)
         plans = []
         for leg in legs:
             if leg.leverage != 1 and self.session.config.purpose != 'STRESS':
@@ -218,7 +235,20 @@ class Engine:
             qualified(rule, quote, self.now, self.limits, self.account.config.evidence)
             if self.session.warmup.get(leg.instrument, 0) < self.limits.warmup_quotes:
                 raise Rejected('WARMUP_INCOMPLETE')
-            plans.append(estimate(leg, rule, quote, self.limits))
+            plan = estimate(leg, rule, quote, self.limits)
+            if self.hardened and rule.id.startswith('OKX:') and self.account.config.evidence == 'PUBLIC':
+                if rule.perpetual:
+                    raise Rejected('OKX_HISTORICAL_FUNDING_AND_FEE_MODEL_UNVERIFIED')
+                raise Rejected('OKX_ACCOUNT_FEE_AND_HISTORICAL_RULES_UNVERIFIED')
+            plans.append(plan)
+        if self.hardened and self.limits.circuit:
+            estimated = sum((cost_preflight(plan, self.state.quotes[plan.rule.id], self.account, self.limits,
+                                            quotes=self.state.quotes)['projected_round_trip'] + plan.buffer for plan in plans), ZERO)
+            equity = self.account.metrics(self.state.quotes)['equity']
+            remaining_loss = equity - self.session.opening_equity * (ONE - self.limits.circuit.start_loss)
+            available_cost = self.session.opening_equity*self.limits.max_cost - self.session_cost()
+            if estimated >= min(remaining_loss, available_cost):
+                raise Rejected('ROUND_TRIP_EXHAUSTS_RISK_BUDGET')
         if self.account.turnover - self.session.opening_turnover + 2 * sum(p.notional for p in plans) > (
             self.session.opening_equity * self.limits.max_turnover_multiple
         ):
@@ -310,10 +340,15 @@ class Engine:
         self.set_session(peak=peak, max_drawdown=max(drawdown, self.session.max_drawdown))
         if self.session.close_after:
             return
+        circuit = risk_circuit(self.session, equity) if self.hardened else None
         if equity <= ZERO or self.account.max_drawdown >= self.account.config.max_drawdown:
             self.closing('ACCOUNT_RISK_STOP', 'RISK_STOPPED')
         elif drawdown >= self.limits.session_loss or self.session_cost() >= self.session.opening_equity * self.limits.max_cost:
             self.closing('SESSION_RISK_STOP', 'RISK_STOPPED')
+        elif circuit:
+            self.closing(circuit, 'RISK_STOPPED')
+            self.log('CIRCUIT', version=self.limits.circuit.version, equity=equity,
+                     initial=self.session.opening_equity, peak=peak, reason=circuit)
         elif metrics['gross_leverage'] is not None and (
             metrics['gross_leverage'] > self.limits.max_gross_leverage
             or abs(metrics['net_leverage']) > self.limits.max_net_leverage
@@ -417,7 +452,9 @@ class Engine:
         if requested is not None:
             quantity = min(requested, quantity)
         notional = price * quantity * rule.multiplier
-        if price <= ZERO or quantity <= ZERO or (not liquidated and notional < rule.min_notional):
+        if price <= ZERO or quantity <= ZERO or (not liquidated and (
+            notional < rule.min_notional or quantity < (rule.min_quantity or ZERO)
+        )):
             self.log('CLOSE_PENDING', instrument=key, reason='PRICE_SIZE_OR_MINIMUM')
             return ZERO
         share = quantity / position.quantity
@@ -437,6 +474,7 @@ class Engine:
                 'quantity': position.quantity - quantity, 'margin': position.margin * (ONE - share),
                 'buffer': position.buffer * (ONE - share), 'funding': position.funding * (ONE - share),
                 'entry_fees': position.entry_fees * (ONE - share), 'closed_net': position.closed_net + realized_trade,
+                **({'changed_at': quote.observed_at} if self.hardened else {}),
             })
         loss = max(ZERO, -pnl + fee) if liquidated else ZERO
         cash_delta = pnl - fee
@@ -462,6 +500,11 @@ class Engine:
         return quantity
 
     def fill_orders(self, quote):
+        if self.hardened and self.account.orders:
+            if self.account.config.initial_cny == Decimal(100):
+                self.cancel('CAPITAL_100_ORIGINAL_POLICY_MISSING')
+            elif self.account.config.evidence == 'PUBLIC' and self.session.config.purpose == 'PAPER':
+                self.cancel('INTRADAY_PAPER_ADMISSION_EVIDENCE_MISSING')
         for key, order in list(self.account.orders.items()):
             if key not in self.account.orders or order.plan.rule.id != quote.instrument:
                 continue
@@ -480,9 +523,10 @@ class Engine:
             size = quote.ask_size if side == 'BUY' else quote.bid_size
             quantity = min(order.remaining, floor_step(size, rule.quantity_step))
             notional = price * quantity * rule.multiplier
-            if notional < rule.min_notional or quantity <= ZERO:
+            if notional < rule.min_notional or quantity <= ZERO or quantity < (rule.min_quantity or ZERO):
                 continue
-            tier = tier_for(rule, notional + (abs(current.signed(price)) if current else ZERO))
+            total_quantity = quantity + (current.quantity if current else ZERO)
+            tier = tier_for(rule, notional + (abs(current.signed(price)) if current else ZERO), total_quantity)
             if price > plan.price or (rule.perpetual and (tier is None or leg.leverage > tier.leverage)):
                 self.log('REJECT', order_id=key, group=order.group, reason='FILL_EXCEEDS_RESERVED_RISK')
                 self.set_session(rejections=self.session.rejections + 1)
@@ -494,7 +538,7 @@ class Engine:
     def enter_position(self, key, order, current, quote, price, quantity, notional):
         plan = order.plan
         rule = plan.rule
-        margin = notional / plan.leg.leverage
+        margin = initial_margin(rule, notional, quantity, plan.leg.leverage)
         fee = notional * (rule.maker if order.passive_limit else rule.taker)
         buffer = notional * (rule.taker * (ONE + self.limits.stress_move) + rule.funding_buffer)
         orders = self.account.orders.copy()
@@ -509,10 +553,12 @@ class Engine:
                 'entry': (current.entry * current.quantity + price * quantity) / combined,
                 'quantity': combined, 'margin': current.margin + margin, 'buffer': current.buffer + buffer,
                 'entry_fees': current.entry_fees + fee,
+                **({'changed_at': quote.observed_at} if self.hardened else {}),
             })
         else:
             position = Position(plan=plan, quantity=quantity, entry=price, opened_at=self.now,
-                                group=order.group, margin=margin, buffer=buffer, entry_fees=fee)
+                                group=order.group, margin=margin, buffer=buffer, entry_fees=fee,
+                                changed_at=quote.observed_at if self.hardened else None)
         self.set_account(orders=orders, positions=self.account.positions | {rule.id: position},
                          cash=self.account.cash - fee, fees=self.account.fees + fee,
                          turnover=self.account.turnover + notional,
@@ -533,20 +579,30 @@ class Engine:
         if not position or not position.opened_at < item.settled_at <= item.available_at <= self.now:
             raise Rejected('FUNDING_WITHOUT_ELIGIBLE_POSITION')
         rule = position.plan.rule
+        if self.hardened:
+            if item.kind == 'INDICATIVE' or (rule.evidence == 'PUBLIC' and item.kind != 'FINAL'):
+                raise Rejected('FINAL_FUNDING_REQUIRED')
+            if rule.id.startswith('OKX:') and item.snapshot != rule.venue_snapshot:
+                raise Rejected('FUNDING_RULE_SNAPSHOT_MISMATCH')
+            if position.changed_at is not None and position.changed_at >= item.settled_at:
+                self.closing('FUNDING_POSITION_BOUNDARY_UNCERTAIN', 'RISK_STOPPED')
+                raise Rejected('FUNDING_POSITION_BOUNDARY_UNCERTAIN')
         if (not rule.effective_at <= item.settled_at < rule.expires_at
                 or item.settled_at.hour not in rule.funding_hours_utc
                 or item.settled_at.minute or item.settled_at.second or item.settled_at.microsecond):
             raise Rejected('FUNDING_OUTSIDE_RULE_SCHEDULE')
-        delta = -position.signed(item.mark) * item.rate
-        delta = max(delta, -(position.margin + position.funding))
+        theoretical = -position.signed(item.mark) * item.rate
+        delta = max(theoretical, -(position.margin + position.funding))
         position = position.model_copy(update={'funding': position.funding + delta})
         self.set_account(cash=self.account.cash + delta, funding=self.account.funding + delta,
                          positions=self.account.positions | {item.instrument: position})
         self.set_state(last_funding=self.state.last_funding | {item.instrument: item.settled_at})
-        self.log('FUNDING', instrument=item.instrument, cash_delta=delta, settlement=item.settled_at)
+        self.log('FUNDING', instrument=item.instrument, cash_delta=delta, settlement=item.settled_at,
+                 **({'assessed': theoretical, 'unapplied': theoretical-delta} if self.hardened else {}))
         self.review_risk()
 
     def apply(self, ident, action, body):
+        self.event_id = ident
         self.expiry()
         try:
             if action == 'configure':

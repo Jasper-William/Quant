@@ -14,6 +14,7 @@ Evidence = Annotated[str, Field(min_length=1, max_length=240)]
 InstrumentId = Literal[
     'BINANCE:SPOT:BTCUSDT', 'BINANCE:SPOT:ETHUSDT',
     'BINANCE:PERP:BTCUSDT', 'BINANCE:PERP:ETHUSDT',
+    'OKX:SPOT:BTC-USDT', 'OKX:SPOT:ETH-USDT', 'OKX:PERP:BTC-USDT-SWAP', 'OKX:PERP:ETH-USDT-SWAP',
 ]
 LEVERAGES = (1, 2, 3, 5, 10, 20, 25, 50, 75, 100)
 
@@ -61,8 +62,10 @@ class AccountConfig(Model):
 
 
 class Tier(Model):
-    max_notional: Positive
-    leverage: Literal[1, 2, 3, 5, 10, 20, 25, 50, 75, 100]
+    max_notional: Annotated[Decimal, Field(ge=0, le=10**12)]
+    leverage: Annotated[int, Field(ge=1, le=125)]
+    max_contracts: Positive | None = Field(default=None, exclude_if=lambda value: value is None)
+    initial: Fraction | None = Field(default=None, exclude_if=lambda value: value is None)
     maintenance: Fraction
     deduction: Annotated[Decimal, Field(ge=0, le=10**12)] = ZERO
 
@@ -75,8 +78,10 @@ class Instrument(Model):
     expires_at: datetime
     quantity_step: Positive
     price_tick: Positive
-    min_notional: Positive
+    min_notional: Annotated[Decimal, Field(ge=0, le=10**12, decimal_places=12)]
     multiplier: Positive = ONE
+    min_quantity: Positive | None = Field(default=None, exclude_if=lambda value: value is None)
+    venue_snapshot: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     maker: Fraction = Decimal('0.0005')
     taker: Fraction = Decimal('0.001')
     slippage: Fraction = Decimal('0.0005')
@@ -94,7 +99,7 @@ class Instrument(Model):
 
     @property
     def asset(self) -> str:
-        return self.id.split(':')[2].removesuffix('USDT')
+        return self.id.split(':')[2].removesuffix('-SWAP').removesuffix('USDT').removesuffix('-')
 
     @model_validator(mode='after')
     def rule(self):
@@ -108,22 +113,35 @@ class Instrument(Model):
             raise ValueError('spot cannot have perpetual settlement rules')
         if len(set(self.funding_hours_utc)) != len(self.funding_hours_utc):
             raise ValueError('duplicate settlement hour')
+        if self.id.startswith('OKX:') and (self.min_quantity is None
+            or self.venue_snapshot is None
+            or any(tier.max_contracts is None or tier.initial is None for tier in self.tiers)):
+            raise ValueError('OKX rules require a timestamped native contract specification')
         previous = ZERO
         previous_maintenance = ZERO
-        previous_leverage = 100
+        previous_leverage = 125
         for tier in self.tiers:
-            requirement = previous * tier.maintenance - tier.deduction
-            if (tier.max_notional <= previous or tier.leverage > previous_leverage
-                    or tier.maintenance >= ONE / tier.leverage
-                    or requirement != previous_maintenance):
-                raise ValueError('invalid isolated maintenance tier progression')
-            previous = tier.max_notional
-            previous_maintenance = previous * tier.maintenance - tier.deduction
+            if tier.max_contracts is not None:
+                if (not self.id.startswith('OKX:') or tier.max_contracts <= previous
+                    or tier.leverage > previous_leverage or tier.initial is None
+                    or not ZERO <= tier.maintenance < tier.initial):
+                    raise ValueError('invalid contract-count tier progression')
+                previous = tier.max_contracts
+            else:
+                requirement = previous * tier.maintenance - tier.deduction
+                if (tier.max_notional <= previous or tier.leverage > previous_leverage
+                        or tier.maintenance >= ONE / tier.leverage or requirement != previous_maintenance):
+                    raise ValueError('invalid isolated maintenance tier progression')
+                previous = tier.max_notional
+                previous_maintenance = previous * tier.maintenance - tier.deduction
             previous_leverage = tier.leverage
         return self
 
-    def tier(self, notional: Decimal) -> Tier | None:
-        return next((tier for tier in self.tiers if notional <= tier.max_notional), None)
+    def tier(self, notional: Decimal, quantity=None) -> Tier | None:
+        return next((tier for tier in self.tiers if (
+            quantity is not None and quantity <= tier.max_contracts
+            if tier.max_contracts is not None else notional <= tier.max_notional
+        )), None)
 
 
 class Quote(Model):
@@ -153,7 +171,21 @@ class Quote(Model):
         return (self.bid + self.ask) / 2
 
 
+class CircuitPolicy(Model):
+    version: Identifier
+    evidence: Evidence
+    start_loss: Positive
+    profit_limit: Positive | None = None
+
+    @model_validator(mode='after')
+    def rates(self):
+        if self.start_loss >= ONE or self.profit_limit is not None and self.profit_limit >= ONE:
+            raise ValueError('circuit rates must be below one')
+        return self
+
+
 class Limits(Model):
+    circuit: CircuitPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     session_loss: Fraction = Decimal('0.05')
     max_cost: Fraction = Decimal('0.02')
     max_trades: Annotated[int, Field(ge=1, le=100)] = 10
@@ -218,6 +250,9 @@ class Funding(Model):
     mark: Positive
     rate: Annotated[Decimal, Field(ge=-1, le=1)]
     source: Evidence
+
+    kind: Literal['FINAL', 'INDICATIVE'] | None = Field(default=None, exclude_if=lambda value: value is None)
+    snapshot: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
 
     _utc = field_validator('settled_at', 'available_at')(utc)
 

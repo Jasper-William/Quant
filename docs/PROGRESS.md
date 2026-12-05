@@ -76,3 +76,7 @@ Funding 冻结了 60 个月包和 1,826 根现货日线。严格时点无可配�
 ## V4.1 Micro Quant
 
 从 V4 PR #7 的验收分支继续。共享资金与逐仓模拟、时间约束、SQLite 事件恢复、组合分配和本机 Terminal 已实现隔离工程验证。真实多资产研究数据和 Mac mini 验收见 [集中报告](MICRO_QUANT_REPORT.md) 与 [设备交接](DEVICE_HANDOFF.md)。
+
+## V4.2 Quant Hardening
+
+完成后端资金锁、逐仓单位及风险和费用预检加固。OKX 公开数据与离线 Demo 分开。历史规格和原始 Muse 证据见 [阶段报告](V4.2_HARDENING_REPORT.md)。

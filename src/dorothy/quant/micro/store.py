@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from .book import Rejected
 from .models import Identifier, utc
+from .policy import EVENT_VERSION
 from .session import Engine, State
 
 
@@ -31,6 +32,12 @@ def ledger_path(settings):
     if any(path.is_relative_to(root.resolve()) for root in (settings.storage, settings.backups)):
         raise ValueError('paper database must be separate from market storage and backups')
     return path
+
+
+def restore_event(state, row):
+    action = row['action']
+    return Engine(state, datetime.fromisoformat(row['utc']), hardened=action.startswith(EVENT_VERSION)).apply(
+        row['id'], action.removeprefix(EVENT_VERSION), json.loads(row['payload']))
 
 
 class Ledger:
@@ -97,7 +104,7 @@ class Ledger:
         with self.connect(write=True) as db:
             old = db.execute('SELECT action, payload, utc, projection, flows FROM events WHERE id=?', (ident,)).fetchone()
             if old:
-                if (old['action'] != action or old['payload'] != body
+                if (old['action'].removeprefix(EVENT_VERSION) != action or old['payload'] != body
                         or (at is not None and utc(at).isoformat() != old['utc'])):
                     raise Rejected('IDEMPOTENCY_CONFLICT')
                 return State.model_validate_json(old['projection']), json.loads(old['flows']), True
@@ -106,7 +113,7 @@ class Ledger:
             engine = Engine(self.projection(db), stamp)
             state, flows = engine.apply(ident, action, json.loads(body))
             db.execute('INSERT INTO events(id,utc,action,payload,flows,session,projection) VALUES(?,?,?,?,?,?,?)',
-                       (ident, stamp.isoformat(), action, body, canonical(flows),
+                       (ident, stamp.isoformat(), EVENT_VERSION + action, body, canonical(flows),
                         state.session.id if state.session else None, canonical(state)))
             return state, flows, False
 
@@ -116,7 +123,7 @@ class Ledger:
                 return None
             row = db.execute('SELECT action, payload, flows FROM events WHERE id=?', (ident,)).fetchone()
             if row:
-                return {'action': row['action'], 'payload': json.loads(row['payload']), 'flows': json.loads(row['flows'])}
+                return {'action': row['action'].removeprefix(EVENT_VERSION), 'payload': json.loads(row['payload']), 'flows': json.loads(row['flows'])}
             return None
 
     def events(self, session=None, *, limit=50, before=None):
@@ -128,7 +135,7 @@ class Ledger:
             rows = db.execute('''SELECT seq,id,utc,action,session,flows FROM events
                 WHERE (? IS NULL OR session=?) AND (? IS NULL OR seq<?)
                 ORDER BY seq DESC LIMIT ?''', (session, session, before, before, limit))
-            return [dict(row) | {'flows': json.loads(row['flows'])} for row in rows]
+            return [dict(row) | {'action': row['action'].removeprefix(EVENT_VERSION), 'flows': json.loads(row['flows'])} for row in rows]
 
     def sessions(self, limit=50):
         if type(limit) is not int or not 1 <= limit <= 500:
@@ -176,8 +183,7 @@ class Ledger:
                 return {'status': 'CURRENT', 'ledger_schema': version}
             state, count = State(), 0
             for row in db.execute('SELECT * FROM events ORDER BY seq'):
-                state, flows = Engine(state, datetime.fromisoformat(row['utc'])).apply(
-                    row['id'], row['action'], json.loads(row['payload']))
+                state, flows = restore_event(state, row)
                 if canonical(flows) != row['flows']:
                     raise ValueError(f'migration would change historical flows at sequence {row["seq"]}')
                 upgraded = json.loads(canonical(state))
@@ -204,8 +210,7 @@ class Ledger:
                 raise ValueError('paper SQLite integrity check failed')
             state, count, cash = State(), 0, Decimal(0)
             for row in db.execute('SELECT * FROM events ORDER BY seq'):
-                state, flows = Engine(state, datetime.fromisoformat(row['utc'])).apply(
-                    row['id'], row['action'], json.loads(row['payload']))
+                state, flows = restore_event(state, row)
                 if canonical(state) != row['projection'] or canonical(flows) != row['flows']:
                     raise ValueError(f'paper event projection mismatch at sequence {row["seq"]}')
                 for flow in flows:

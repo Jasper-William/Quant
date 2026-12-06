@@ -2,4 +2,8 @@
 set -eu
 DOROTHY_PROJECT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export DOROTHY_HOME="$DOROTHY_PROJECT"
+if ! test -x "$DOROTHY_PROJECT/.venv/bin/dorothy"; then
+    printf '%s\n' '缺少项目虚拟环境。请在仓库根目录使用 PATH 中的 uv 执行 uv sync --frozen。' >&2
+    exit 1
+fi
 exec "$DOROTHY_PROJECT/.venv/bin/dorothy" "$@"

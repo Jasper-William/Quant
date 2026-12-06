@@ -11,6 +11,7 @@ from .book import (
 from .models import AccountConfig, Funding, Instrument, Leg, Model, Quote, Rebalance, SessionConfig
 
 from .policy import capital_admission, cost_preflight, risk_circuit
+from . import capital_policy
 
 TERMINAL = frozenset({'ENDED', 'LIQUIDATED'})
 ENTRY = frozenset({'READY', 'RUNNING', 'NO_TRADE'})
@@ -211,8 +212,9 @@ class Engine:
         self.review_risk()
         if self.session.close_after:
             raise Rejected(self.session.reason)
+        profile = None
         if self.hardened:
-            capital_admission(self.account)
+            profile = capital_admission(self.account)
             if self.session.config.purpose == 'PAPER' and self.account.config.evidence == 'PUBLIC':
                 if self.limits.circuit is None:
                     raise Rejected('VERSIONED_RISK_POLICY_REQUIRED')
@@ -235,6 +237,10 @@ class Engine:
             qualified(rule, quote, self.now, self.limits, self.account.config.evidence)
             if self.session.warmup.get(leg.instrument, 0) < self.limits.warmup_quotes:
                 raise Rejected('WARMUP_INCOMPLETE')
+            if profile:
+                available = self.account.metrics(self.state.quotes)['available']
+                if not capital_policy.target_allowed(self.account.config.initial_cny,available,leg.notional):
+                    raise Rejected('CAPITAL_POLICY_INFEASIBLE')
             plan = estimate(leg, rule, quote, self.limits)
             if self.hardened and rule.id.startswith('OKX:') and self.account.config.evidence == 'PUBLIC':
                 if rule.perpetual:
@@ -254,6 +260,9 @@ class Engine:
         ):
             raise Rejected('TURNOVER_BUDGET')
         authorize(self.account, self.state.quotes, plans, self.limits, self.session.opening_equity, self.session_cost())
+        if profile:
+            self.log('CAPITAL_POLICY', version=profile['policy_version'],config_sha256=profile['config_sha256'],
+                     fx=self.account.config.fx.model_dump(mode='json'), status='PAPER_GATE_PASSED')
         return plans
 
     def reserve(self, ident, legs):
@@ -501,9 +510,11 @@ class Engine:
 
     def fill_orders(self, quote):
         if self.hardened and self.account.orders:
-            if self.account.config.initial_cny == Decimal(100):
-                self.cancel('CAPITAL_100_ORIGINAL_POLICY_MISSING')
-            elif self.account.config.evidence == 'PUBLIC' and self.session.config.purpose == 'PAPER':
+            try:
+                capital_admission(self.account)
+            except Rejected as exc:
+                self.cancel(str(exc))
+            if self.account.config.evidence == 'PUBLIC' and self.session.config.purpose == 'PAPER':
                 self.cancel('INTRADAY_PAPER_ADMISSION_EVIDENCE_MISSING')
         for key, order in list(self.account.orders.items()):
             if key not in self.account.orders or order.plan.rule.id != quote.instrument:

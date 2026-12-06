@@ -3,19 +3,19 @@
 
 Personal Financial Data Infrastructure & Quantitative Research Platform
 
-![Version](https://img.shields.io/badge/version-5.0.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey) ![Mode](https://img.shields.io/badge/mode-research%20only-green)
+[![GitHub Actions CI](https://github.com/Jasper-William/Quant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jasper-William/Quant/actions/workflows/ci.yml)
 
 > Own the Data. Own the Compute. Own the Intelligence.
 
 | 项目属性 | 当前状态 |
 | --- | --- |
-| 当前工程版本 | V5.0 Evidence Engine |
+| 当前工程版本 | V5.1.1，版本来源为 [Python 包元数据](src/dorothy/__init__.py) |
 | 最近验收日期 | 2026-12-05（北京时间） |
 | 部署环境 | Mac mini / macOS，本地单节点 |
 | 研究对象 | BTC/USDT 现货、BTCUSDT 永续归档、XAU/USD、美国宏观经济数据 |
-| 当前阶段 | V5.0 已完成隔离工程验证，正式前向实验 NOT_STARTED，V4.5 历史研究 INCONCLUSIVE |
+| 当前阶段 | V5.1.1 工程修复。短周期 Alpha 尚未验证，V5.0 正式前向为 NOT_STARTED。 |
 | 交易模式 | 隔离模拟与历史研究。INTRADAY_PAPER_ONLY，交易台 BLOCKED，实盘禁用 |
-| 工程验收 | [V5.0 测试记录](docs/v5.0/V50_TEST_REPORT.md) |
+| 工程验收 | [V5.1.1 完整报告](docs/v5.1.1/V511_RELEASE_REPORT.md) |
 
 本文档合并远程人工整理的项目规划与本地已实现工程说明。当前状态为验收快照，并非实时服务器状态；后续版本与开发任务为规划，不代表已经实现。
 
@@ -314,13 +314,17 @@ V4.2 加固参见 [金融模型与安全](docs/V4.2_HARDENING_REPORT.md)。可�
 
 V4.3 与 V4.4 状态见 [数据覆盖](docs/V4.3_DATA_REPORT.md) 和 [策略验证](docs/V4.4_STRATEGY_VALIDATION_REPORT.md)。交易台依赖 [原始门禁复核](docs/TRADING_DESK_GATE_REVIEW.md)。
 
+### V5.1.1 — 设备、行情与资金政策修复
+
+macOS 支持证据涵盖 arm64 与 x86_64 的统一锁定环境。通过 PATH 中的 uv 执行 `uv sync --frozen` 后，可运行 `./scripts/dorothy system doctor`。需要公共代理的设备可指定 `--proxy-mode system`，或在未跟踪的本机 TOML 中配置显式代理。Mac mini 实机仍为 `MAC_MINI_HARDWARE_NOT_VERIFIED`，所有真实交易接口关闭。[设备与代理命令](docs/v5.1.1/V511_DEVICE_COMPATIBILITY.md)
+
 ### V5.0 — ALETHEIA Evidence Engine
 
 冻结前向协议、连续模拟账户、证据账本、归因研究和只读 Terminal 已纳入本版。Mac mini 生产运行待独立授权。[交付报告](docs/v5.0/V50_RELEASE_REPORT.md) · [隔离复现](docs/v5.0/V50_REPRODUCIBILITY.md)
 
 ### V5.1 — ALETHEIA Short-Horizon Alpha/Beta
 
-独立研究 OKX BTC/ETH 现货与 USDT 永续，支持 5s、1m、5m、15m 公共事件聚合、盘口和成交候选特征、滚动 Beta 及虚拟执行。当前设备的公共行情连接验收为 `CAPTURE_BLOCKED`。历史 K 线无法恢复逐笔订单流和 L2。研究证据与 V5.0 日线实验隔离，真实账户与订单保持关闭。[工程报告](docs/v5.1/V51_RELEASE_REPORT.md)
+独立研究 OKX BTC/ETH 现货与 USDT 永续，支持 5s、1m、5m、15m 公共事件聚合、盘口和成交候选特征、滚动 Beta 及虚拟执行。V5.1 当时的公共行情连接验收为 `CAPTURE_BLOCKED`。历史 K 线无法恢复逐笔订单流和 L2。研究证据与 V5.0 日线实验隔离，真实账户与订单保持关闭。[工程报告](docs/v5.1/V51_RELEASE_REPORT.md)
 
 ### 早期 DOROTHY AGENT 路线记录
 

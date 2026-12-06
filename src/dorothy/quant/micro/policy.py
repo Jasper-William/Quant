@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from ..cost import ONE, ZERO
+from . import capital_policy
 from .book import Rejected, executable_price, initial_margin, maintenance, Position
 
 CAPITAL_POLICY_VERSION = 'capital-v4.2-pending-muse'
@@ -8,8 +9,14 @@ EVENT_VERSION = 'v4.2:'
 
 
 def capital_admission(account):
-    if account.config.initial_cny == Decimal(100):
+    cfg = account.config
+    if cfg.capital_policy == capital_policy.VERSION:
+        if capital_policy.ratio(cfg.initial_cny) is None:
+            raise Rejected('CAPITAL_TIER_NOT_APPROVED')
+        return capital_policy.policy()
+    if cfg.initial_cny == Decimal(100):
         raise Rejected('CAPITAL_100_ORIGINAL_POLICY_MISSING')
+    return None
 
 
 def risk_circuit(session, equity):

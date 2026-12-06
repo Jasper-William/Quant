@@ -305,8 +305,8 @@ def test_capital_gate_paper_lifecycle_and_integrity(storage):
     store, rule=storage
     fx={'source':'fixture','observed_ms':T,'usdt_per_cny':'0.1'}
     assert capital(rule)['status']=='CAPITAL_INPUTS_BLOCKED'
-    assert capital(rule,price=100,cny=1,fx=fx,now_ms=T)['status']=='INFEASIBLE'
-    assert capital(rule,price=100,cny=100,fx=fx,now_ms=T)['status']=='CAPITAL_GATE_BLOCKED'
+    assert capital(rule,price=100,cny=1,fx=fx,now_ms=T)['status']=='CAPITAL_TIER_NOT_APPROVED'
+    assert capital(rule,price=100,cny=100,fx=fx,now_ms=T)['status']=='CAPITAL_SCENARIO_FEASIBLE'
     rows=persist(storage,msg('books',0),quote(1,1),quote(100,2,1))
     paper=Paper(store,create=True)
     paper.start(capital_usdt=50,code_sha='a'*40,now_ms=T)

@@ -1,0 +1,19 @@
+{
+  "policy_id": "small-capital-paper",
+  "policy_version": "capital-v5.1.1-paper",
+  "approved_date": "2026-12-05",
+  "source_reference": "V4.1 修订 100 元档仓位上限裁定原文，由用户于 2026-12-06 在本次任务提供并确认取整边界",
+  "capital_tier_cny": {
+    "100": "0.36",
+    "200": "0.30",
+    "300": "0.30"
+  },
+  "ratio_semantics": "SINGLE_LEG_OPENING_NOTIONAL_OVER_AVAILABLE_FUNDS",
+  "minimum_order_notional_usdt": "5.10",
+  "minimum_applied_at": "PRE_ROUND_TARGET_EXCLUDES_FEES",
+  "effective_from": "NEW_VERSIONED_PAPER_SESSION",
+  "instrument_scope": "SMALL_TIER_PAPER_OPENING_ORDERS_VALIDATED_BY_NOTIONAL",
+  "fee_assumption": "SEPARATE_SCENARIO_COST_GATE",
+  "fx_rate_source": "SOURCE_AND_TIMESTAMP_FIXED_AT_SESSION_OPEN",
+  "config_sha256": "2504d27e8d0a424a519e37b0bb8665ee4eb8c9729adfb420232daa07dbc11e09"
+}

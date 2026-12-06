@@ -55,6 +55,7 @@ class AccountConfig(Model):
     evidence: Literal['SYNTHETIC', 'PUBLIC'] = 'SYNTHETIC'
     cash_reserve: Fraction = Decimal('0.10')
     max_drawdown: Fraction = Decimal('0.20')
+    capital_policy: Literal['capital-v5.1.1-paper'] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def principal(self) -> Decimal:

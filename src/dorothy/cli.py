@@ -9,6 +9,8 @@ def parser():
     from . import __version__
     p.add_argument('--version', action='version', version=__version__)
     sub=p.add_subparsers(dest='command',required=True)
+    from .device import add_parser as add_system
+    add_system(sub)
     sub.add_parser('scheduler-task').add_argument('task')
     for name,help_ in [('init','初始化本地目录与随机密钥'),('status','查看资源、任务及数据状态'),('doctor','检测资源及配置'),('start','加载用户级 LaunchAgent（登录后运行）'),('stop','卸载本项目后台服务'),('restart','重启本项目后台服务'),('serve','前台启动本地 API'),('scheduler','前台运行调度器'),('logs','查看最近日志'),('report','生成系统报告'),('launchd','生成用户级服务配置，不安装')]:
         sub.add_parser(name,help=help_)
@@ -65,9 +67,15 @@ def main():
     try:
         isolated_research = args.command=='research' and (args.action.startswith('forward-') or args.action=='microstructure')
         forward_task = args.command=='scheduler-task' and args.task=='forward'
-        s = None if isolated_research else Settings(load_secrets=not forward_task and
+        s = None if isolated_research or args.command=='system' else Settings(load_secrets=not forward_task and
                                               args.command not in ("factor", "research", "quant", "micro"))
-        if args.command=='quant':
+        if args.command=='system':
+            from .device import dispatch
+            output=dispatch(args)
+            if isinstance(output,str):
+                print(output,end='')
+                return
+        elif args.command=='quant':
             from .quant.cli import dispatch
             output=dispatch(s,args)
         elif args.command=='micro':
@@ -159,6 +167,10 @@ def main():
             elif args.command=='logs':
                 p=s.home/'logs/core.log'; output=p.read_text()[-12000:] if p.exists() else '尚无日志'
         print(json.dumps(output,ensure_ascii=False,indent=2,default=str))
+        if (args.command=='system' and output.get('status') in {'FAIL','BLOCKED','NOT_TESTED'}
+                or args.command=='research' and args.action=='microstructure'
+                and getattr(args,'micro_action',None) in {'test-rest','test-websocket'} and output.get('ok') is False):
+            raise SystemExit(1)
     except Exception as exc:
         # Exception text may contain a credential-bearing external URL.
         safe=isinstance(exc,(ValueError,RuntimeError))

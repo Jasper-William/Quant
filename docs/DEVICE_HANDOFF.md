@@ -58,3 +58,7 @@ Git 中保留 V4.5 提交历史、冻结预注册和时间边界。本机 `.runt
 ## V5.1 短周期研究接续
 
 Git 分发工程文件、配置和过程说明。办公室设备先在独立工作树上核验最新提交与依赖，隔离目录继续验收四个 OKX 产品，保持 V5.0 正式证据与运行目录隔离。笔记本公共连接验证未取得行情数据，Mac mini 状态为 `DEFERRED_MAC_VALIDATION`。[V5.1 操作与验收](v5.1/V51_OPERATIONS.md)
+
+## V5.1.1 Mac mini 接续
+
+在 Mac mini 用同一 main、Python 声明和锁文件。按 PATH 定位 uv，运行 `uv sync --frozen`、`system doctor` 和离线兼容测试；需要公共代理时通过本机配置选择系统代理或显式 HTTP/HTTPS 代理。确认网络、时钟和磁盘后，在独立数据根运行 `capture-session --minutes 30`。MacBook 的原生与 Rosetta 测试是双架构代码证据，办公室设备仍为 `MAC_MINI_HARDWARE_NOT_VERIFIED`。[设备命令与边界](v5.1.1/V511_DEVICE_COMPATIBILITY.md)

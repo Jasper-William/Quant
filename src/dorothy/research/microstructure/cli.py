@@ -1,5 +1,6 @@
 """Bounded, foreground-only controls and shared read-only Terminal status."""
 import asyncio
+from functools import partial
 from collections import Counter
 from datetime import datetime, timedelta
 import json
@@ -9,15 +10,18 @@ from uuid import uuid4
 
 import httpx
 
+from ... import __version__
 from ...quant.micro.okx import PRODUCTS
+from ...quant.micro.capital_policy import summary as policy_summary
+from ...quant.micro.network import NetworkFailure, load_network
 from .analytics import CANDIDATES
 from .bars import INTERVALS, compare_native
 from .events import Normalizer
-from .feed import MarketREST, capture, utc_ms
+from .feed import PUBLIC_CHANNELS, TRADE, CaptureSettings, MarketREST, Recovery, capture, connect, probe_websocket, utc_ms
 from .paper import ACCOUNTS, Order, Paper, capital, maker, taker
-from .research import evaluate_registration, gold, load_events, seal_sample_window, settled_funding
+from .research import evaluate_registration, gold, replay_events, seal_sample_window, settled_funding
 from .statistics import EXPLORATORY, register, registry
-from .store import Store, byte_budget, canonical, put, read
+from .store import CaptureBudget, Store, byte_budget, canonical, put, read
 
 CONFIG = Path(__file__).resolve().parents[4] / 'configs' / 'v5.1' / 'protocol.json'
 SAFETY = {name: False for name in ('LIVE_TRADING_ENABLED', 'REAL_ORDER_ENDPOINTS_ENABLED',
@@ -36,24 +40,43 @@ def epoch(text):
     return int(value.timestamp() * 1000)
 
 
+def interval_seconds(value):
+    named = {'5s':5,'1m':60,'5m':300,'15m':900}
+    return named[value] if value in named else int(value)
+
+
 def add_parser(parent):
     parser = parent.add_parser('microstructure', help='V5.1 独立短周期研究')
     parser.add_argument('--root', type=Path, default=default_root())
+    parser.add_argument('--network-config', type=Path)
+    parser.add_argument('--proxy-mode', choices=('disabled','explicit','system'))
     sub = parser.add_subparsers(dest='micro_action', required=True)
-    for name in ('status', 'health', 'factors', 'paper-report', 'report', 'paper-stop'):
+    for name in ('status', 'health', 'factors', 'paper-report', 'report', 'paper-stop',
+                 'network', 'test-rest', 'test-websocket', 'capital-policy'):
         sub.add_parser(name)
     p = sub.add_parser('instruments')
     p.add_argument('--refresh', action='store_true')
     p = sub.add_parser('capture', help='限时前台公共数据采集，Ctrl-C 停止')
     p.add_argument('--seconds', type=float, default=30)
     p.add_argument('--max-frames', type=int, default=50000)
+    p = sub.add_parser('capture-session', help='有界公共行情会话，前台运行')
+    p.add_argument('--minutes', type=int, choices=range(1,31), required=True)
+    p.add_argument('--segment-seconds', type=int, choices=range(1,121), default=120)
+    p.add_argument('--queue-size',type=int,default=512)
+    p.add_argument('--batch-size',type=int,default=64)
+    p.add_argument('--storage-mib',type=int,default=2048)
+    p.add_argument('--max-frames', type=int, default=1800000)
+    p.add_argument('--product', choices=sorted(PRODUCTS), action='append')
+    p.add_argument('--channel', choices=(*PUBLIC_CHANNELS,TRADE), action='append')
+    sub.add_parser('session-status').add_argument('--id')
+    sub.add_parser('session-stop').add_argument('id')
     p = sub.add_parser('archive', help='有界下载，历史资料均为 PIT_UNPROVEN')
     p.add_argument('--symbol', choices=sorted(PRODUCTS), required=True)
     p.add_argument('--kind', choices=('history-trades', 'trade', 'book', 'oi', 'funding'), required=True)
     p.add_argument('--bar', choices=('1s','1m','5m','15m'), default='1m')
     p.add_argument('--cursor')
     p = sub.add_parser('build-bars')
-    p.add_argument('--interval', type=int, choices=INTERVALS, required=True)
+    p.add_argument('--interval', type=interval_seconds, choices=INTERVALS, required=True)
     for field in ('start', 'end', 'as-of'):
         p.add_argument('--'+field, required=True, type=epoch)
     p.add_argument('--compare-native', action='store_true')
@@ -68,12 +91,19 @@ def add_parser(parent):
         p.add_argument('--'+field, required=True, type=epoch)
     p = sub.add_parser('paper-start')
     p.add_argument('--code', required=True)
-    p.add_argument('--virtual-usdt', required=True)
+    funding = p.add_mutually_exclusive_group(required=True)
+    funding.add_argument('--virtual-usdt')
+    funding.add_argument('--capital-cny')
+    p.add_argument('--usdt-per-cny')
+    p.add_argument('--fx-source')
+    p.add_argument('--fx-at', type=epoch)
     p = sub.add_parser('capital')
     p.add_argument('--symbol', choices=sorted(PRODUCTS), required=True)
     p.add_argument('--rule', required=True)
     p.add_argument('--price')
     p.add_argument('--virtual-cny')
+    p.add_argument('--venue-min-notional',default='0')
+    p.add_argument('--available-usdt')
     p.add_argument('--usdt-per-cny')
     p.add_argument('--fx-source')
     p.add_argument('--fx-at', type=epoch)
@@ -107,7 +137,7 @@ def read_results(store):
 
 
 def status(root, *, symbol='BTC-USDT-SWAP', interval=5):
-    base = {'status': 'NO_DATA', 'safety': SAFETY, 'scheduled': False, 'markets': sorted(PRODUCTS),
+    base = {'status': 'NO_DATA', 'version': __version__, 'safety': SAFETY, 'scheduled': False, 'markets': sorted(PRODUCTS),
             'factors': list(CANDIDATES), 'bars': [], 'features': [], 'beta': [], 'books': {},
             'coverage': {}, 'feed': {}, 'basis': {}, 'research_status': 'DATA_BLOCKED',
             'capital_status': 'CAPITAL_INPUTS_BLOCKED', 'fee_status': 'FEE_RATE_UNVERIFIED',
@@ -145,19 +175,44 @@ def status(root, *, symbol='BTC-USDT-SWAP', interval=5):
         return base | {'status': 'EVIDENCE_BLOCKED'}
 
 
-def refresh_rules(store):
+def refresh_rules(store, rest, products=PRODUCTS):
     values, errors = {}, {}
-    rest = MarketREST()
-    for symbol in sorted(PRODUCTS):
-        try:
-            values[symbol] = store.save_rule(symbol, rest.get('instrument', symbol))
-        except (ValueError, OSError, httpx.HTTPError, KeyError) as exc:
-            errors[symbol] = type(exc).__name__
+    for symbol in sorted(products):
+        for attempt in range(2):
+            try:
+                observed = rest.get('instrument', symbol)
+                values[symbol] = store.save_rule(symbol, observed)
+                errors.pop(symbol, None)
+                break
+            except (ValueError, OSError, httpx.HTTPError, KeyError) as exc:
+                errors[symbol] = str(exc) if isinstance(exc, NetworkFailure) else type(exc).__name__
+                if not isinstance(exc, NetworkFailure) or errors[symbol] in {
+                    'PROXY_NOT_CONFIGURED','PROXY_CONFIG_INVALID','TLS_VERIFY_FAILED'
+                }:
+                    break
     return values, errors
 
 
 def rule_summary(rule):
     return {key: str(getattr(rule,key)) for key in ('symbol','multiplier','tick','lot','minimum','digest','receipt_ms')}
+
+
+def rest_probe(network):
+    from .events import Rule
+    results = {}
+    client = MarketREST(network=network)
+    for symbol in sorted(PRODUCTS):
+        try:
+            observed = client.get('instrument', symbol)
+            if len(observed.rows) != 1:
+                raise ValueError('instrument response is ambiguous')
+            Rule.from_row(symbol, observed.rows[0], receipt_ms=int(observed.received.timestamp() * 1000),
+                          digest=observed.digest)
+            results[symbol] = 'REST_PROXY_OK' if network.route('rest') else 'DIRECT_OK'
+        except (ValueError, OSError, httpx.HTTPError, KeyError) as exc:
+            results[symbol] = str(exc) if isinstance(exc, NetworkFailure) else type(exc).__name__
+    return {'ok': all(result in {'REST_PROXY_OK','DIRECT_OK'} for result in results.values()),
+            'network': network.diagnostic(), 'products': results}
 
 
 def check_revision(expected):
@@ -176,9 +231,21 @@ def dispatch(args):
     root = args.root.absolute()
     if mode in {'status', 'report'}:
         return status(root)
+    if mode == 'capital-policy':
+        return policy_summary()
     if mode == 'factors':
         return {'formal': registry(spec), 'exploratory': list(EXPLORATORY), 'research_status': 'DATA_BLOCKED'}
-    create = mode in {'capture', 'instruments', 'preregister', 'archive', 'paper-start'}
+    network = (load_network(path=args.network_config, overrides={'proxy_mode': args.proxy_mode})
+               if mode in {'network', 'test-rest', 'test-websocket', 'capture', 'capture-session', 'archive', 'paper-funding'}
+               or (mode == 'instruments' and args.refresh) or (mode == 'build-bars' and args.compare_native)
+               else None)
+    if mode == 'network':
+        return network.diagnostic()
+    if mode == 'test-websocket':
+        return asyncio.run(probe_websocket(network))
+    if mode == 'test-rest':
+        return rest_probe(network)
+    create = mode in {'capture', 'capture-session', 'instruments', 'preregister', 'archive', 'paper-start'}
     if create and root == default_root():
         root.parent.mkdir(mode=0o700, exist_ok=True)
     store = Store(root, create=create)
@@ -189,20 +256,37 @@ def dispatch(args):
     if mode == 'instruments':
         if args.refresh:
             with store.writer():
-                rules, errors = refresh_rules(store)
+                rules, errors = refresh_rules(store, MarketREST(network=network))
             return {'instruments': [rule_summary(rule) for rule in rules.values()], 'errors': errors}
         return [rule_summary(store.rule(path.stem)) for path in store.folder('rules').glob('*.json')
                 if len(path.stem) == 64]
+    if mode in {'session-status', 'session-stop'}:
+        from .capture_session import inspect_session, stop_session
+        return inspect_session(store,args.id) if mode=='session-status' else stop_session(store,args.id)
+    if mode == 'capture-session':
+        from .capture_session import run_capture
+        products = set(args.product or PRODUCTS)
+        with store.writer():
+            rules, errors = refresh_rules(store,MarketREST(network=network),products)
+            return run_capture(store,rules=rules,errors=errors,network=network,products=products,
+                               channels=args.channel or (*PUBLIC_CHANNELS,TRADE),seconds=args.minutes*60,
+                               segment_seconds=args.segment_seconds,max_frames=args.max_frames,
+                               cfg=CaptureSettings(queue_size=args.queue_size,batch_size=args.batch_size),
+                               capacity=args.storage_mib*1024**2)
     if mode == 'capture':
         with store.writer():
-            rules, errors = refresh_rules(store)
-            normalize = Normalizer(rules)
-            captures = asyncio.run(capture(lambda frames: store.batch(frames, normalize), seconds=args.seconds,
-                                           receipt_id=uuid4().hex, max_frames=args.max_frames))
+            rules, errors = refresh_rules(store, MarketREST(network=network))
+            recovery = Recovery()
+            normalize = Normalizer(rules,recovery=recovery)
+            budget = CaptureBudget(store.root)
+            captures = asyncio.run(capture(lambda frames: store.batch(frames, normalize,budget=budget), seconds=args.seconds,
+                                           receipt_id=uuid4().hex, max_frames=args.max_frames,
+                                           connector=partial(connect, network=network),
+                                           proxy_mode=network.proxy_mode, recovery=recovery))
         return {'rules': [rule_summary(rule) for rule in rules.values()], 'errors': errors,
                 'capture': captures, 'integrity': store.verify(), 'safety': SAFETY}
     if mode == 'archive':
-        data = MarketREST().get(args.kind, args.symbol, cursor=args.cursor, bar=args.bar)
+        data = MarketREST(network=network).get(args.kind, args.symbol, cursor=args.cursor, bar=args.bar)
         value = {'symbol': args.symbol, 'kind': args.kind, 'source': data.source, 'raw_sha': data.digest,
                  'received': data.received.isoformat(), 'status': 'PIT_UNPROVEN', 'raw': data.payload.decode()}
         with store.writer():
@@ -216,7 +300,8 @@ def dispatch(args):
         def fx():
             return {'usdt_per_cny': args.usdt_per_cny, 'source': args.fx_source, 'observed_ms': args.fx_at}
         return capital(rule, price=args.price, cny=args.virtual_cny, now_ms=utc_ms(),
-                       fx=fx() if all((args.usdt_per_cny, args.fx_source, args.fx_at)) else None)
+                       fx=fx() if all((args.usdt_per_cny, args.fx_source, args.fx_at)) else None,
+                       venue_min_notional=args.venue_min_notional,available_usdt=args.available_usdt)
     if mode == 'build-bars':
         with store.writer():
             byte_budget(root)
@@ -224,7 +309,7 @@ def dispatch(args):
         summary = {symbol: dict(Counter(row['status'] for row in values)) for symbol, values in data['bars'].items()}
         cross_check = {}
         if args.compare_native and args.interval in (60, 300, 900):
-            client = MarketREST()
+            client = MarketREST(network=network)
             for symbol in sorted(PRODUCTS):
                 response = client.get('trade', symbol, cursor=args.end, bar=f'{args.interval//60}m')
                 cross_check[symbol] = compare_native(data['bars'][symbol], response.rows)
@@ -248,22 +333,24 @@ def dispatch(args):
         check_revision(args.code)
         with store.writer():
             path = store.folder('paper')/'evidence.sqlite3'
-            return Paper(store,create=not path.exists()).start(capital_usdt=args.virtual_usdt,code_sha=args.code,now_ms=utc_ms())
+            fx = {'usdt_per_cny':args.usdt_per_cny,'source':args.fx_source,'observed_ms':args.fx_at}
+            return Paper(store,create=not path.exists()).start(capital_usdt=args.virtual_usdt,code_sha=args.code,
+                    now_ms=utc_ms(),tier_cny=args.capital_cny,fx=fx if all(fx.values()) else None)
     if mode == 'paper-stop':
         return Paper(store).stop(now_ms=utc_ms())
     if mode == 'paper-funding':
         with store.writer():
-            outcomes = settled_funding(args.symbol,store=store)
+            outcomes = settled_funding(args.symbol,store=store,client=MarketREST(network=network))
             for event in outcomes:
                 if event['settled_ms'] == args.settled_at:
                     from .research import timed_book
-                    events = load_events(store,start=args.settled_at-30000,end=args.settled_at)
+                    events = replay_events(store,args.symbol,args.settled_at,end=args.settled_at)
                     mark = timed_book(events,args.symbol,args.settled_at,cut_ms=args.settled_at)
                     if mark:
                         row = Paper(store).settle(event,now_ms=utc_ms(),mark=mark['price'])
                         return {'status':'RECORDED' if row else 'NO_POSITION','event':row}
         return {'status':'FUNDING_DATA_BLOCKED'}
-    events = load_events(store,start=args.decision-30000,end=args.decision+30000)
+    events = replay_events(store,args.symbol,args.decision,end=args.decision+30000)
     order = Order(args.symbol,args.side,args.native,args.decision,args.latency_ms)
     rule = store.rule(args.rule)
     outputs = {name: {'fill': (taker(events,order,rule,fee_bps=fees['taker']) if args.method == 'taker'

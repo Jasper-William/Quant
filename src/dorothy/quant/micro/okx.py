@@ -1,4 +1,5 @@
 """OKX public V5 data and offline-only Demo reconciliation primitives."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -9,6 +10,7 @@ from time import monotonic, sleep
 import httpx
 
 from .models import Instrument, utc
+from .network import Network, NetworkFailure, network_code
 
 HOST = 'https://www.okx.com'
 DOCS = 'https://www.okx.com/docs-v5/en/'
@@ -60,13 +62,37 @@ class PublicOKX:
     endpoints = ENDPOINTS
     bars = ('1m','5m','15m','1H','4H','1Dutc')
 
-    def __init__(self, *, transport=None, clock=monotonic, wait=sleep):
+    def __init__(self, *, transport=None, clock=monotonic, wait=sleep, network=None):
         self.transport = transport
         self.clock = clock
         self.wait = wait
         self.next_call = 0.0
+        self.network = network or Network()
+        self.client = None
+
+    def _client(self):
+        settings = self.network
+        route = settings.route('rest')
+        return httpx.Client(transport=self.transport, proxy=route, trust_env=False, verify=True,
+                            follow_redirects=False, timeout=httpx.Timeout(
+                                connect=settings.connect_timeout, read=settings.read_timeout,
+                                write=settings.write_timeout, pool=settings.pool_timeout))
+
+    def __enter__(self):
+        self.client = self._client()
+        return self
+
+    def __exit__(self, *_):
+        self.client.close()
+        self.client = None
 
     def get(self, kind, symbol, *, cursor=None, limit=100, bar='1m'):
+        try:
+            return self._get(kind, symbol, cursor=cursor, limit=limit, bar=bar)
+        except httpx.TransportError as exc:
+            raise NetworkFailure(network_code(exc, proxied=bool(self.network.route('rest')))) from None
+
+    def _get(self, kind, symbol, *, cursor=None, limit=100, bar='1m'):
         identity(symbol)
         if kind not in self.endpoints or not 1 <= limit <= 100 or bar not in self.bars:
             raise ValueError('unsupported public request')
@@ -75,7 +101,9 @@ class PublicOKX:
             raise ValueError('requested series requires a native perpetual instrument')
         mode = 'SWAP' if swap else 'SPOT'
         params = {'instId': symbol}
-        if kind in ('instrument', 'oi'):
+        if kind == 'time':
+            params = {}
+        elif kind in ('instrument', 'oi'):
             params['instType'] = mode
         elif kind == 'tiers':
             params = {'instType': 'SWAP', 'tdMode': 'isolated', 'instFamily': symbol.removesuffix('-SWAP')}
@@ -96,8 +124,7 @@ class PublicOKX:
                     milliseconds(cursor)
                 params['after'] = str(cursor)
         url = HOST + self.endpoints[kind]
-        with httpx.Client(transport=self.transport, trust_env=False, follow_redirects=False,
-                          timeout=httpx.Timeout(7)) as client:
+        with (nullcontext(self.client) if self.client is not None else self._client()) as client:
             for attempt in range(2):
                 self.wait(max(0, self.next_call-self.clock()))
                 self.next_call = self.clock()+0.5

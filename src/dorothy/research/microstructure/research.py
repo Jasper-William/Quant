@@ -13,15 +13,38 @@ from .store import canonical, checksum, put, read
 EVENT_BUDGET = 250_000
 MAX_GRID_MS = 2 * 86_400_000
 FEATURE_DELAY = 500
+MAX_CAPTURE_WARMUP = 1_830_000
+RESEARCH_KINDS = {'session','subscription','trade','book'}
+TRADE_CHANNELS = {'trades-all','trades'}
 
 
-def load_events(store, *, start, end):
+def load_events(store, *, start, end, keep=None, kinds=None):
     result = []
-    for event in store.events(start_ms=start, end_ms=end):
-        result.append(event)
-        if len(result) > EVENT_BUDGET:
-            raise ValueError('event budget exhausted; use a smaller UTC window')
+    for event in store.events(start_ms=start, end_ms=end, kinds=kinds):
+        if keep is None or keep(event):
+            result.append(event)
+            if len(result) > EVENT_BUDGET:
+                raise ValueError('event budget exhausted; use a smaller UTC window')
     return result
+
+
+def uses_market_stream(row):
+    kind = row['kind']
+    channel = row.get('channel')
+    return (kind == 'session' or (kind == 'book' and channel == 'books')
+            or (kind in {'trade','subscription'} and channel in TRADE_CHANNELS))
+
+
+def replay_events(store, symbol, when, *, end):
+    # Read actual stream anchors, not carry-forwards. Every old quote still faces the existing freshness gate.
+    return load_events(store,start=when-MAX_CAPTURE_WARMUP,end=end,kinds=RESEARCH_KINDS,
+                       keep=lambda row: uses_market_stream(row) and
+                       (row['kind']=='session' or row.get('symbol')==symbol))
+
+
+def analytical_events(store, *, start, end):
+    return load_events(store,start=start-MAX_CAPTURE_WARMUP,end=end,kinds=RESEARCH_KINDS,
+                       keep=uses_market_stream)
 
 
 def timed_book(events, symbol, when, *, cut_ms):
@@ -40,7 +63,7 @@ def gold(store, spec, *, start, end, as_of, interval):
     width = interval * 1000
     if start % width or end % width:
         raise ValueError('bar boundaries must align in UTC')
-    events = chronological(load_events(store, start=start - 30_000, end=as_of))
+    events = chronological(analytical_events(store,start=start,end=as_of))
     bars = {symbol: aggregate(events, symbol, start, end, interval, as_of_ms=as_of)
             for symbol in sorted(PRODUCTS)}
     latest = min(end, as_of - FEATURE_DELAY)
@@ -122,7 +145,7 @@ def study_window(store, spec, *, start, end, as_of):
         raise ValueError('study assembly uses at most a five-minute decision window with mature labels')
     history = start - spec['lookback_ms'] - 60_000
     history -= history % 60_000
-    events = chronological(load_events(store, start=start - 30_000, end=end + 33_000))
+    events = chronological(analytical_events(store,start=start,end=end+33_000))
     bars = stored_minute_bars(store, spec, start=history, end=end)
     if any(len(rows) <= spec['primary_beta_window'] for rows in bars.values()):
         return []

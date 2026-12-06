@@ -11,6 +11,7 @@ dependencies = [
     "duckdb>=1.4,<2",
     "pytz>=2025.2",
     "polars>=1.35,<2",
+    "polars[rtcompat]>=1.35,<2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "numpy>=2.3,<3",
     "httpx>=0.28,<1",
     "pydantic>=2.12,<3",

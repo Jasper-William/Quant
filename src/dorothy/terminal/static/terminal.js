@@ -3,7 +3,7 @@
 const screen = document.querySelector('#screen');
 const toolbar = document.querySelector('#toolbar');
 const titles = {
-  'short-horizon': 'ALETHEIA 短周期研究 V5.1',
+  'short-horizon': 'ALETHEIA 短周期研究',
   overview: '系统总览', bitcoin: '比特币现货', gold: '黄金现货报价', derivatives: '永续合约研究',
   macro: '宏观经济', research: '金融因子实验室', forward: 'ALETHEIA Research Terminal V5.0', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
 };
@@ -681,7 +681,7 @@ async function shortHorizon() {
   const chart = data.bars.filter(row => row.status === 'VERIFIED').map(row =>
     ({time: new Date(row.end_ms).toISOString(), close: Number(row.close)}));
   return [
-    cards([['采集证据',data.status,'OKX 公共现货与永续'],['统计状态',data.research_status,'主预测期 30 秒'],
+    cards([['采集证据',data.status,'OKX 公共现货与永续 · '+data.version],['统计状态',data.research_status,'主预测期 30 秒'],
       ['资金可行性',data.capital_status,data.fee_status],['模拟账本',data.paper.status,'PAPER · LIVE DISABLED']]),
     panel('Market Data Monitor', table([['产品','symbol'],['频道','channel'],['质量','status'],
       ['事件 UTC',row=>clock(row.event_ms)],['接收 UTC',row=>clock(row.received_ms)],['延迟 ms','lag_ms']],feed),

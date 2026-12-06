@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_CEILING
 
 from ...quant.cost import BP, amount, floor_step
 from ...quant.micro.okx import PRODUCTS
+from ...quant.micro import capital_policy
 from ..forward.ledger import Ledger, checkpoint
 from .analytics import book_path, l1
 from .bars import VERIFIED, chronological
@@ -78,6 +79,7 @@ def result(order, reference, book, fills, native, rule, fee_bps, *, maker=None):
     impact = sign * (notional - best * base)
     data = {'mode': 'PAPER', 'status': 'FILLED' if size == native else 'PARTIAL_FILL' if size else 'UNFILLED',
             'symbol': order.symbol, 'side': order.side, 'requested_native': str(order.native),
+            'first_price': str(best), 'multiplier': str(rule.multiplier),
             'ordered_native': str(native), 'filled_native': str(size), 'unfilled_native': str(native - size),
             'base': str(base), 'quote': str(notional), 'fee': str(notional * fee / BP),
             'spread': str(spread), 'impact': str(impact), 'slippage': str(spread + impact),
@@ -200,29 +202,43 @@ def maker(events, order, rule, *, fee_bps, queue_scenario='conservative'):
 
 
 def capital(rule, *, price=None, cny=None, fx=None, now_ms=None, reserve='.2',
-            fee_bps=10, spread_slippage_bps=10, risk_fraction='1'):
+            fee_bps=10, spread_slippage_bps=10, risk_fraction='1', venue_min_notional='0', available_usdt=None):
+    base = {'symbol':rule.symbol,'gate':capital_policy.VERSION,'legacy_gate':CAPITAL_GATE,
+            'policy_sha256':capital_policy.policy()['config_sha256'],'mode':'PAPER',
+            'fee_status':'FEE_RATE_UNVERIFIED'}
     if price is None or cny is None or fx is None or now_ms is None:
-        return {'symbol': rule.symbol, 'status': 'CAPITAL_INPUTS_BLOCKED', 'gate': CAPITAL_GATE}
-    price, cny, reserve, fee, friction, risk = map(amount, (price, cny, reserve, fee_bps,
-                                                          spread_slippage_bps, risk_fraction))
-    if (price <= 0 or not 0 < cny or not 0 <= reserve < 1 or not 0 < risk <= 1
-            or min(fee, friction) < 0 or not fx.get('source') or not 0 <= now_ms - fx['observed_ms'] <= 86_400_000):
-        return {'symbol': rule.symbol, 'status': 'CAPITAL_INPUTS_BLOCKED', 'gate': CAPITAL_GATE}
+        return base | {'status':'CAPITAL_INPUTS_BLOCKED'}
+    price, cny, reserve, fee, friction, risk, venue_min = map(amount, (
+        price, cny, reserve, fee_bps, spread_slippage_bps, risk_fraction, venue_min_notional))
+    if capital_policy.ratio(cny) is None:
+        return base | {'status':'CAPITAL_TIER_NOT_APPROVED'}
+    if (price <= 0 or not 0 <= reserve < 1 or not 0 < risk <= 1
+            or min(fee, friction, venue_min) < 0 or not fx.get('source')
+            or not 0 <= now_ms - fx['observed_ms'] <= 86_400_000):
+        return base | {'status':'CAPITAL_INPUTS_BLOCKED'}
     rate = amount(fx['usdt_per_cny'])
     if rate <= 0:
         raise ValueError('invalid FX value')
-    # Determine the exchange minimum without rounding the user's intended order upwards.
-    minimum = (rule.minimum / rule.lot).to_integral_value(rounding=ROUND_CEILING) * rule.lot
-    value = minimum * rule.multiplier * price
-    budget = cny * rate * (1 - reserve) * risk
+    available = cny * rate if available_usdt is None else amount(available_usdt)
+    policy = capital_policy.limits(cny,available)
+    unit = rule.multiplier * price
+    # Exchange minimum is descriptive. The proposed quantity is always rounded downward.
+    minimum = (max(rule.minimum,venue_min/unit) / rule.lot).to_integral_value(rounding=ROUND_CEILING) * rule.lot
+    value = minimum * unit
+    budget = max(ZERO,available * (1 - reserve) * risk)
     one_way = (fee + friction) / BP
-    native = floor_step(budget / (price * rule.multiplier * (1 + one_way)), rule.lot)
-    status = 'INFEASIBLE' if native < minimum else 'CAPITAL_GATE_BLOCKED'
-    return {'symbol': rule.symbol, 'status': status, 'gate': CAPITAL_GATE, 'mode': 'SCENARIO_ONLY',
-            'minimum_native': str(minimum), 'maximum_native': str(native), 'minimum_notional': str(value),
-            'minimum_cash': str(value * (1 + one_way)), 'round_trip_cost': str(value * 2 * one_way),
-            'break_even_gross_return': str(2 * one_way / (1 - one_way)) if one_way < 1 else None,
-            'fx_source': fx['source'], 'fx_observed_ms': fx['observed_ms'], 'fee_status': 'FEE_RATE_UNVERIFIED'}
+    target = min(policy['maximum_target'],budget / (1 + one_way))
+    native = floor_step(target / unit,rule.lot)
+    actual_notional = native * unit
+    feasible = target >= policy['minimum_pre_round'] and native >= minimum and actual_notional >= venue_min
+    return base | {'status':'CAPITAL_SCENARIO_FEASIBLE' if feasible else 'INFEASIBLE', 'ratio':str(policy['ratio']),
+            'minimum_pre_round_usdt':str(policy['minimum_pre_round']), 'maximum_target_usdt':str(policy['maximum_target']),
+            'target_usdt':str(target),'rounded_order_notional_usdt':str(actual_notional),
+            'available_usdt':str(available),'minimum_native':str(minimum),'maximum_native':str(native),
+            'minimum_notional':str(value),'minimum_cash':str(value*(1+one_way)),
+            'round_trip_cost':str(actual_notional*2*one_way),
+            'break_even_gross_return':str(2*one_way/(1-one_way)) if one_way<1 else None,
+            'fx_source':fx['source'],'fx_observed_ms':fx['observed_ms']}
 
 
 def funding_payment(symbol, *, position, open_ms, close_ms, settled_ms, final_rate, mark, receipt_ms):
@@ -245,13 +261,26 @@ class Paper:
     def __init__(self, store, *, create=False):
         self.ledger = Ledger(store.folder('paper'), create=create)
 
-    def start(self, *, capital_usdt, code_sha, now_ms):
+    def start(self, *, capital_usdt, code_sha, now_ms, tier_cny=None, fx=None):
+        policy_context = None
+        if tier_cny is not None:
+            if (capital_usdt is not None or capital_policy.ratio(tier_cny) is None or not fx
+                    or not fx.get('source') or fx['observed_ms'] > now_ms
+                    or (now_ms-fx['observed_ms'] > 86_400_000 and not self.ledger.verified())
+                    or amount(fx['usdt_per_cny']) <= ZERO):
+                raise ValueError('CAPITAL_INPUTS_BLOCKED')
+            capital_usdt = amount(tier_cny) * amount(fx['usdt_per_cny'])
+            policy_context = {'tier_cny':str(amount(tier_cny)),
+                              'fx':fx,'policy_version':capital_policy.VERSION,
+                              'config_sha256':capital_policy.policy()['config_sha256']}
         initial = amount(capital_usdt)
         if initial <= 0:
             raise ValueError('paper capital must be positive')
         plan = {'mode': 'PAPER', 'initial_usdt': str(initial), 'accounts': list(ACCOUNTS),
                 'live_trading': False, 'leverage': '1', 'cost_model': COST_VERSION,
                 'scope': 'VIRTUAL_SCENARIO_ONLY'}
+        if policy_context:
+            plan['capital_policy'] = policy_context
         digest = checksum(canonical(plan))
         context = {'registration_id': digest, 'code_sha': code_sha, 'config_hash': digest}
         when = as_dt(now_ms)
@@ -305,7 +334,21 @@ class Paper:
                 price = quote / base
                 cash = state['cash'] - sign * quote - fee
                 equity = cash + position * price
-                if (account != 'SWAP' and (position < 0 or cash < 0)
+                profile = tx.rows[0]['payload'].get('capital_policy')
+                old_position = previous.get(order.symbol,ZERO)
+                increasing = abs(position) > abs(old_position) or position * old_position < ZERO
+                policy_reject = False
+                if profile and increasing:
+                    planned = order.native * amount(fill['first_price']) * amount(fill['multiplier'])
+                    policy_reject = (profile['config_sha256'] != capital_policy.policy()['config_sha256']
+                                     or not capital_policy.target_allowed(profile['tier_cny'],state['cash'],planned)
+                                     or quote > capital_policy.limits(profile['tier_cny'],state['cash'])['maximum_target'])
+                    payload['capital_policy'] = profile
+                if policy_reject:
+                    payload = refused('CAPITAL_POLICY_BLOCKED') | {
+                        'symbol':order.symbol,'side':order.side,'native':str(order.native),
+                        'unfilled_native':str(order.native),'capital_policy':profile}
+                elif (account != 'SWAP' and (position < 0 or cash < 0)
                         or equity <= 0 or abs(position * price) > equity):
                     payload = refused('PAPER_RISK_BLOCKED') | {'symbol': order.symbol, 'side': order.side,
                                                                'native': str(order.native)}

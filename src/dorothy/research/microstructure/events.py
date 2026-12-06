@@ -7,7 +7,7 @@ import json
 import zlib
 
 from ...quant.micro.okx import decimal, identity
-from .feed import BUSINESS, PUBLIC, subscriptions
+from .feed import AUX_DEPTH, BUSINESS, MARKET_CONTROLS, PUBLIC, subscriptions, venue_code
 
 TRADE_CHANNELS = {'trades-all', 'trades'}
 BOOK_CHANNELS = {'books', 'books5', 'bbo-tbt'}
@@ -106,13 +106,14 @@ class Book:
 
 class Normalizer:
     """Book state belongs to one session and one rule receipt."""
-    def __init__(self, rules, *, max_lag_ms=3000):
+    def __init__(self, rules, *, max_lag_ms=3000, recovery=None):
         self.rules = rules
         self.max_lag_ms = max_lag_ms
         self.books = {}
         self.seen = OrderedDict()
         self.trade_time = {}
         self.subscribed = set()
+        self.recovery = recovery
 
     def parse(self, frame):
         digest = sha256(frame.raw).hexdigest()
@@ -120,13 +121,20 @@ class Normalizer:
         common = {'raw_sha': digest, 'source': frame.source, 'session': frame.session,
                   'received_ms': frame.received_ms, 'origin': frame.origin, 'ordinal': frame.ordinal}
         if 'capture_status' in raw:
-            if raw['capture_status'] != 'WATERMARK':
-                self.subscribed = {key for key in self.subscribed if key[0] != frame.session}
-            return [{**common, 'kind': 'session', 'status': raw['capture_status'],
-                     'event_ms': frame.received_ms, 'payload': raw}]
-        if raw.get('event') == 'error':
+            state = raw['capture_status']
+            if state in MARKET_CONTROLS and state != 'WATERMARK':
+                self.invalidate(frame.session)
+            return [{**common, 'kind': 'session' if state in MARKET_CONTROLS else 'connection',
+                     'status': state, 'event_ms': frame.received_ms, 'payload': raw}]
+        signal = raw.get('event')
+        if signal == 'error':
+            self.invalidate(frame.session)
             return [{**common, 'kind': 'session', 'status': 'SUBSCRIPTION_ERROR',
-                     'event_ms': frame.received_ms, 'payload': {}}]
+                     'event_ms': frame.received_ms,
+                     'payload': {'ack_code': venue_code(raw), 'ack_message': 'VENUE_SUBSCRIPTION_ERROR'}}]
+        if signal == 'notice':
+            return [{**common, 'kind': 'connection', 'status': 'VENUE_NOTICE',
+                     'event_ms': frame.received_ms, 'payload': {'code': venue_code(raw)}}]
         arg = raw['arg']
         key = (arg['instId'], arg['channel'])
         allowed = {(a['instId'], a['channel']) for a in subscriptions(frame.source, aggregated=True)}
@@ -139,7 +147,9 @@ class Normalizer:
         if raw.get('event') == 'subscribe':
             self.subscribed.add((frame.session, key))
             return [{**item, 'kind': 'subscription', 'status': 'SUBSCRIBED',
-                     'event_ms': frame.received_ms, 'payload': {}}]
+                     'event_ms': frame.received_ms, 'payload': {'ack_ms': frame.received_ms, 'ack_code': '0',
+                       'ack_message': 'SUBSCRIBED', 'current_book_state': 'AWAITING_SNAPSHOT'
+                       if channel == 'books' else None}}]
         result = []
         for row in raw['data']:
             if row.get('instId', symbol) != symbol:
@@ -166,17 +176,35 @@ class Normalizer:
                 if channel != 'books':
                     book.seq = None  # These channels publish independent depth snapshots.
                 if status == 'VERIFIED':
-                    state, payload = book.apply(row, raw.get('action', 'snapshot'), when)
+                    try:
+                        state, payload = book.apply(row, raw.get('action', 'snapshot'), when)
+                    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError):
+                        book.seq = None
+                        state, payload = 'BOOK_GAP', None
                 else:
                     book.seq = None
                     state, payload = status, None
-                event.update(kind='book', status=state, payload=payload or {})
+                if channel == 'books' and state == 'BOOK_GAP' and self.recovery:
+                    self.recovery.request(frame.session, symbol)
+                annotation = {'current_book_state': 'LIVE' if payload and payload['action']=='update'
+                              else 'AWAITING_INCREMENT' if payload else 'GAP' if state=='BOOK_GAP'
+                              else state}
+                if channel in AUX_DEPTH and payload:
+                    annotation = {'actual_channel': channel, 'current_book_state': 'DEGRADED_DEPTH',
+                                  'executable': False}
+                    state = 'DEGRADED_DEPTH'
+                event.update(kind='book', status=state, payload=(payload or {}) | annotation)
             else:
                 event.update(kind='public_metric', payload=row)
             if frame.origin != 'PUBLIC' and event['status'] == 'VERIFIED':
                 event['status'] = 'PIT_UNPROVEN' if frame.origin == 'HISTORICAL' else 'SYNTHETIC'
             result.append(event)
         return result
+
+    def invalidate(self, session):
+        self.subscribed = {key for key in self.subscribed if key[0] != session}
+        self.books = {key: book for key, book in self.books.items() if key[0] != session}
+        self.trade_time = {key: value for key, value in self.trade_time.items() if key[0] != session}
 
     def trade(self, frame, symbol, row, rule, when):
         identifier = str(row['tradeId'])

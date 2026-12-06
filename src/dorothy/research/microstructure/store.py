@@ -78,9 +78,9 @@ def read(directory, extension, key):
     return raw
 
 
-def byte_budget(root):
+def storage_usage(root):
     count = total = 0
-    for name in (*FOLDERS, 'paper'):
+    for name in (*FOLDERS, 'paper', 'sessions'):
         folder = root / name
         if not folder.exists():
             continue
@@ -95,7 +95,28 @@ def byte_budget(root):
                 raise ValueError('capture storage budget exhausted')
     if shutil.disk_usage(root).free < MIN_FREE:
         raise ValueError('insufficient disk space')
-    return total
+    return total, count
+
+
+def byte_budget(root):
+    return storage_usage(root)[0]
+
+
+class CaptureBudget:
+    def __init__(self, root, *, capacity=MAX_STORE_BYTES):
+        if type(capacity) is not int or not 64 * 1024**2 <= capacity <= MAX_STORE_BYTES:
+            raise ValueError('invalid capture storage budget')
+        self.root = root
+        self.limit = capacity
+        self.bytes, self.files = storage_usage(root)
+
+    def reserve(self, bytes_needed):
+        # Preflight this immutable batch; counting an already present object is conservative.
+        if (self.bytes + bytes_needed > self.limit or self.files + 3 >= MAX_BATCHES
+                or shutil.disk_usage(self.root).free - bytes_needed < MIN_FREE):
+            raise ValueError('capture storage budget exhausted')
+        self.bytes += bytes_needed
+        self.files += 3
 
 
 class Store:
@@ -143,11 +164,10 @@ class Store:
         return Rule.from_row(item['symbol'], json.loads(body)['data'][0],
                              receipt_ms=item['received_ms'], digest=key)
 
-    def batch(self, frames, normalizer, *, budget_checked=False):
+    def batch(self, frames, normalizer, *, budget=None):
         if not 1 <= len(frames) <= 64:
             raise ValueError('invalid capture batch size')
-        if not budget_checked:
-            byte_budget(self.root)
+        budget = budget or CaptureBudget(self.root)
         bronze = []
         silver = []
         for frame in frames:
@@ -162,17 +182,21 @@ class Store:
                                'received_ms': frame.received_ms, 'event_ms': frame.received_ms,
                                'kind': 'session', 'status': 'INVALID_FRAME', 'raw_sha': digest, 'ordinal': frame.ordinal,
                                'payload': {}})
-                normalizer.books.clear()
-                normalizer.subscribed = {key for key in normalizer.subscribed if key[0] != frame.session}
-        raw = gzip.compress(b'\n'.join(bronze) + b'\n', mtime=0)
-        bronze_id = put(self.folder('bronze'), '.jsonl.gz', raw)
+                normalizer.invalidate(frame.session)
+        raw = gzip.compress(b'\n'.join(bronze) + b'\n', compresslevel=3, mtime=0)
         values = [event | {'payload': canonical(event['payload']).decode()} for event in silver]
         buffer = BytesIO()
         pl.DataFrame(values, schema=SILVER).write_parquet(buffer)
-        silver_id = put(self.folder('silver'), '.parquet', buffer.getvalue())
+        normalized = buffer.getvalue()
+        budget.reserve(len(raw) + len(normalized) + 4_096)
+        bronze_id = put(self.folder('bronze'), '.jsonl.gz', raw)
+        silver_id = put(self.folder('silver'), '.parquet', normalized)
         receipt = {'schema': SCHEMA, 'bronze': bronze_id, 'silver': silver_id,
                    'available_ms': max(self.clock(), max(frame.received_ms for frame in frames)),
                    'first_received_ms': min(frame.received_ms for frame in frames),
+                   'last_received_ms': max(frame.received_ms for frame in frames),
+                   'frames': len(frames), 'bytes': len(raw) + len(normalized),
+                   'connection_ids': sorted({frame.session for frame in frames}),
                    'rows': len(values), 'statuses': dict(Counter(event['status'] for event in silver))}
         return put(self.folder('receipts'), '.json', canonical(receipt))
 
@@ -184,7 +208,7 @@ class Store:
             rows.append((path.stem, json.loads(read(self.folder('receipts'), '.json', path.stem))))
         return sorted(rows, key=lambda item: (item[1]['first_received_ms'], item[1]['available_ms'], item[0]))
 
-    def events(self, *, start_ms=None, end_ms=None):
+    def events(self, *, start_ms=None, end_ms=None, kinds=None):
         for receipt_id, item in self.receipts():
             if start_ms is not None and item['available_ms'] < start_ms:
                 continue
@@ -192,6 +216,8 @@ class Store:
                 continue
             raw = read(self.folder('silver'), '.parquet', item['silver'])
             for order, value in enumerate(silver_rows(raw)):
+                if kinds is not None and value['kind'] not in kinds:
+                    continue
                 yield value | {'available_ms': item['available_ms'],
                                            'receipt': receipt_id, 'batch_order': order}
 

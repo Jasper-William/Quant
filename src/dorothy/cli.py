@@ -5,7 +5,7 @@ import sys
 from .core import Settings, setup_logs, UTC
 
 def parser():
-    p=argparse.ArgumentParser(prog='dorothy',description='DOROTHY CORE 本地数据基础设施')
+    p=argparse.ArgumentParser(prog='dorothy',description='ALETHEIA CORE 本地数据基础设施')
     from . import __version__
     p.add_argument('--version', action='version', version=__version__)
     sub=p.add_subparsers(dest='command',required=True)

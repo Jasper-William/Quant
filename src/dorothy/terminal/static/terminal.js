@@ -4,7 +4,7 @@ const screen = document.querySelector('#screen');
 const toolbar = document.querySelector('#toolbar');
 const titles = {
   overview: '系统总览', bitcoin: '比特币现货', gold: '黄金现货报价', derivatives: '永续合约研究',
-  macro: '宏观经济', research: '金融因子实验室', forward: 'DOROTHY Research Terminal V5.0', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
+  macro: '宏观经济', research: '金融因子实验室', forward: 'ALETHEIA Research Terminal V5.0', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
 };
 const asset = 'BINANCE:SPOT:BTCUSDT';
 const dayMs = 86400000;

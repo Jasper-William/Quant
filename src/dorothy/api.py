@@ -14,7 +14,7 @@ from .monitor import resources, status
 
 def create_app(settings=None):
     s=settings or Settings()
-    app=FastAPI(title='DOROTHY CORE',version=__version__,docs_url=None,redoc_url=None,openapi_url=None)
+    app=FastAPI(title='ALETHEIA CORE',version=__version__,docs_url=None,redoc_url=None,openapi_url=None)
     from .terminal import mount_terminal
     sessions = mount_terminal(app,s)
     calls=deque()

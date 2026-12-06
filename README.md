@@ -27,7 +27,7 @@ Personal Financial Data Infrastructure & Quantitative Research Platform
 
 ## 1. 项目愿景
 
-DOROTHY CORE 是运行在个人 Mac mini 上的 Local-first 金融数据基础设施。它将外部公开金融数据采集、校验、标准化、存储，并通过命令行和本地 API 提供给上层研究应用。
+ALETHEIA CORE 是运行在个人 Mac mini 上的 Local-first 金融数据基础设施。它将外部公开金融数据采集、校验、标准化、存储，并通过命令行和本地 API 提供给上层研究应用。
 
 项目的长期目标是形成一套由个人控制的数据、计算、研究和决策系统，建立从市场数据到因子研究、策略验证、风险评估及模拟交易的完整闭环。系统不以保证投资收益为目标，不把 AI 预测或历史回测结果当作盈利承诺。
 
@@ -36,12 +36,12 @@ DOROTHY CORE 是运行在个人 Mac mini 上的 Local-first 金融数据基础�
 
 | 模块 | 定位 | 状态 |
 | --- | --- | --- |
-| DOROTHY CORE | 存储、调度、监控、备份、安全及内部 API | 核心已验收 |
-| DOROTHY DATA | 金融数据采集、清洗、质量管理 | BTC 与 FRED 已接入；黄金受限 |
-| DOROTHY TERMINAL | 私人金融数据及系统状态可视化 | VERIFIED（隔离实例），生产待授权 |
-| DOROTHY RESEARCH | 因子分析、统计研究、跨资产研究 | BTC/USDT Factor Engine V1.0 已验证，跨资产待扩展 |
-| DOROTHY QUANT | 策略回测、风险控制、模拟交易 | 规划中 |
-| DOROTHY AGENT | AI 辅助研究、报告及自动化分析 | 远期规划 |
+| ALETHEIA CORE | 存储、调度、监控、备份、安全及内部 API | 核心已验收 |
+| ALETHEIA DATA | 金融数据采集、清洗、质量管理 | BTC 与 FRED 已接入；黄金受限 |
+| ALETHEIA TERMINAL | 私人金融数据及系统状态可视化 | VERIFIED（隔离实例），生产待授权 |
+| ALETHEIA RESEARCH | 因子分析、统计研究、跨资产研究 | BTC/USDT Factor Engine V1.0 已验证，跨资产待扩展 |
+| ALETHEIA QUANT | 策略回测、风险控制、模拟交易 | 规划中 |
+| ALETHEIA AGENT | AI 辅助研究、报告及自动化分析 | 远期规划 |
 
 上述模块是逻辑上的项目边界，并非已经存在的多个独立部署服务或仓库。
 
@@ -314,7 +314,7 @@ V4.2 加固参见 [金融模型与安全](docs/V4.2_HARDENING_REPORT.md)。可�
 
 V4.3 与 V4.4 状态见 [数据覆盖](docs/V4.3_DATA_REPORT.md) 和 [策略验证](docs/V4.4_STRATEGY_VALIDATION_REPORT.md)。交易台依赖 [原始门禁复核](docs/TRADING_DESK_GATE_REVIEW.md)。
 
-### V5.0 — DOROTHY Evidence Engine
+### V5.0 — ALETHEIA Evidence Engine
 
 冻结前向协议、连续模拟账户、证据账本、归因研究和只读 Terminal 已纳入本版。Mac mini 生产运行待独立授权。[交付报告](docs/v5.0/V50_RELEASE_REPORT.md) · [隔离复现](docs/v5.0/V50_REPRODUCIBILITY.md)
 
@@ -366,6 +366,6 @@ V2.0 的源码与隔离验收已交付。生产启动更新、独立备份及整
 
 ---
 
-**DOROTHY CORE · Local First / Personal Infrastructure**
+**ALETHEIA CORE · Local First / Personal Infrastructure**
 
 先拥有可靠的数据，再建立可验证的研究能力，最后才考虑自动化交易决策。

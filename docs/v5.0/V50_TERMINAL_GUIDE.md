@@ -1,4 +1,4 @@
-# DOROTHY Research Terminal V5.0
+# ALETHEIA Research Terminal V5.0
 
 登录现有本机 Terminal 后选择“V5.0 前向研究”。沿用回环同源、会话 Cookie、限流与静态资源。只读 GET `/research/forward/status` 接受单个 `limit`，范围 1–180。所有正式前向账户无写 API。旧 Micro 模拟页面保留其既有后端门禁。
 

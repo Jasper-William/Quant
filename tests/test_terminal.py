@@ -29,7 +29,7 @@ def test_terminal_requires_session_and_public_health_survives(session_client):
     assert 'HttpOnly' in signed.headers['set-cookie'] and 'SameSite=strict' in signed.headers['set-cookie']
     assert PASSWORD not in signed.text and PASSWORD not in signed.headers['set-cookie']
     view = session_client.get('/terminal')
-    assert view.status_code == 200 and 'DOROTHY TERMINAL' in view.text
+    assert view.status_code == 200 and 'ALETHEIA TERMINAL' in view.text
     assert all('#'+name in view.text for name in ('bitcoin','gold','derivatives','macro','research','warehouse','system'))
     assert "frame-ancestors 'none'" in view.headers['content-security-policy']
     assert session_client.get('/data/coverage').status_code == 200

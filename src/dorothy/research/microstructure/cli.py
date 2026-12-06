@@ -1,0 +1,283 @@
+"""Bounded, foreground-only controls and shared read-only Terminal status."""
+import asyncio
+from collections import Counter
+from datetime import datetime, timedelta
+import json
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+import httpx
+
+from ...quant.micro.okx import PRODUCTS
+from .analytics import CANDIDATES
+from .bars import INTERVALS, compare_native
+from .events import Normalizer
+from .feed import MarketREST, capture, utc_ms
+from .paper import ACCOUNTS, Order, Paper, capital, maker, taker
+from .research import evaluate_registration, gold, load_events, seal_sample_window, settled_funding
+from .statistics import EXPLORATORY, register, registry
+from .store import Store, byte_budget, canonical, put, read
+
+CONFIG = Path(__file__).resolve().parents[4] / 'configs' / 'v5.1' / 'protocol.json'
+SAFETY = {name: False for name in ('LIVE_TRADING_ENABLED', 'REAL_ORDER_ENDPOINTS_ENABLED',
+                                   'PRIVATE_ACCOUNT_API_ENABLED', 'WITHDRAWAL_ENABLED', 'MARGIN_ENABLED',
+                                   'AUTOMATIC_LEVERAGE_ENABLED', 'PRODUCTION_DEPLOYMENT_ENABLED')}
+
+
+def default_root(home=None):
+    return (Path(home) if home is not None else CONFIG.parents[2]) / '.runtime' / 'v51-microstructure'
+
+
+def epoch(text):
+    value = datetime.fromisoformat(text)
+    if value.utcoffset() != timedelta(0):
+        raise ValueError('use an explicit UTC offset')
+    return int(value.timestamp() * 1000)
+
+
+def add_parser(parent):
+    parser = parent.add_parser('microstructure', help='V5.1 独立短周期研究')
+    parser.add_argument('--root', type=Path, default=default_root())
+    sub = parser.add_subparsers(dest='micro_action', required=True)
+    for name in ('status', 'health', 'factors', 'paper-report', 'report', 'paper-stop'):
+        sub.add_parser(name)
+    p = sub.add_parser('instruments')
+    p.add_argument('--refresh', action='store_true')
+    p = sub.add_parser('capture', help='限时前台公共数据采集，Ctrl-C 停止')
+    p.add_argument('--seconds', type=float, default=30)
+    p.add_argument('--max-frames', type=int, default=50000)
+    p = sub.add_parser('archive', help='有界下载，历史资料均为 PIT_UNPROVEN')
+    p.add_argument('--symbol', choices=sorted(PRODUCTS), required=True)
+    p.add_argument('--kind', choices=('history-trades', 'trade', 'book', 'oi', 'funding'), required=True)
+    p.add_argument('--bar', choices=('1s','1m','5m','15m'), default='1m')
+    p.add_argument('--cursor')
+    p = sub.add_parser('build-bars')
+    p.add_argument('--interval', type=int, choices=INTERVALS, required=True)
+    for field in ('start', 'end', 'as-of'):
+        p.add_argument('--'+field, required=True, type=epoch)
+    p.add_argument('--compare-native', action='store_true')
+    p = sub.add_parser('preregister')
+    p.add_argument('--code', required=True)
+    p = sub.add_parser('evaluate')
+    p.add_argument('registration')
+    p.add_argument('--as-of', type=epoch, required=True)
+    p = sub.add_parser('study-window')
+    p.add_argument('registration')
+    for field in ('start', 'end', 'as-of'):
+        p.add_argument('--'+field, required=True, type=epoch)
+    p = sub.add_parser('paper-start')
+    p.add_argument('--code', required=True)
+    p.add_argument('--virtual-usdt', required=True)
+    p = sub.add_parser('capital')
+    p.add_argument('--symbol', choices=sorted(PRODUCTS), required=True)
+    p.add_argument('--rule', required=True)
+    p.add_argument('--price')
+    p.add_argument('--virtual-cny')
+    p.add_argument('--usdt-per-cny')
+    p.add_argument('--fx-source')
+    p.add_argument('--fx-at', type=epoch)
+    p = sub.add_parser('replay')
+    p.add_argument('--symbol', choices=sorted(PRODUCTS), required=True)
+    p.add_argument('--side', choices=('buy','sell'), required=True)
+    p.add_argument('--method', choices=('taker','maker'), default='taker')
+    p.add_argument('--native', required=True)
+    p.add_argument('--decision', type=epoch, required=True)
+    p.add_argument('--latency-ms', type=int, default=100)
+    p.add_argument('--rule', required=True)
+    p.add_argument('--paper-account', choices=ACCOUNTS)
+    p = sub.add_parser('paper-funding')
+    p.add_argument('--symbol', choices=('BTC-USDT-SWAP','ETH-USDT-SWAP'), required=True)
+    p.add_argument('--settled-at', type=epoch, required=True)
+
+
+def read_results(store):
+    snapshots = {}
+    study = None
+    for path in store.folder('gold').glob('*.json'):
+        value = json.loads(read(store.folder('gold'), '.json', path.stem))
+        if 'interval' not in value:
+            if study is None or value['as_of_ms'] > study['as_of_ms']:
+                study = value | {'snapshot': path.stem}
+            continue
+        period = value['interval']
+        if period not in snapshots or value['as_of_ms'] > snapshots[period]['as_of_ms']:
+            snapshots[period] = value | {'snapshot': path.stem}
+    return snapshots, study
+
+
+def status(root, *, symbol='BTC-USDT-SWAP', interval=5):
+    base = {'status': 'NO_DATA', 'safety': SAFETY, 'scheduled': False, 'markets': sorted(PRODUCTS),
+            'factors': list(CANDIDATES), 'bars': [], 'features': [], 'beta': [], 'books': {},
+            'coverage': {}, 'feed': {}, 'basis': {}, 'research_status': 'DATA_BLOCKED',
+            'capital_status': 'CAPITAL_INPUTS_BLOCKED', 'fee_status': 'FEE_RATE_UNVERIFIED',
+            'paper': {'status': 'NOT_STARTED'}, 'study': None}
+    if not root.exists():
+        return base
+    try:
+        store = Store(root)
+        receipts = store.receipts()
+        snapshots, study = read_results(store)
+        selected = snapshots.get(interval, {})
+        betas = snapshots.get(60, selected)
+        counts = Counter()
+        for _, item in receipts:
+            counts.update(item['statuses'])
+        feed = {}
+        for event in store.events(start_ms=max((row['available_ms'] for _, row in receipts[-1:]), default=0)-15000):
+            if not event.get('symbol'):
+                continue
+            fields = feed.setdefault(event['symbol'], {})
+            fields[event['channel']] = {key: event[key] for key in ('status','event_ms','received_ms','available_ms')}
+            fields[event['channel']]['lag_ms'] = event['received_ms'] - event['event_ms']
+        feed_state = ('AVAILABLE' if counts['VERIFIED'] else
+                      'CAPTURE_BLOCKED' if counts['DISCONNECTED'] or counts['SUBSCRIPTION_ERROR']
+                      else 'NO_DATA')
+        return base | {'status': feed_state, 'coverage': dict(counts),
+                       'batches': len(receipts), 'snapshot': selected.get('snapshot'), 'feed': feed,
+                       'bars': selected.get('bars', {}).get(symbol, [])[-150:], 'books': selected.get('books', {}),
+                       'features': selected.get('features', []), 'beta': betas.get('beta', []),
+                       'basis': selected.get('basis', {}), 'study': study,
+                       'research_status': study['status'] if study else 'DATA_BLOCKED',
+                       'paper': Paper(store).report() if (store.folder('paper')/'evidence.sqlite3').exists()
+                       else base['paper']}
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return base | {'status': 'EVIDENCE_BLOCKED'}
+
+
+def refresh_rules(store):
+    values, errors = {}, {}
+    rest = MarketREST()
+    for symbol in sorted(PRODUCTS):
+        try:
+            values[symbol] = store.save_rule(symbol, rest.get('instrument', symbol))
+        except (ValueError, OSError, httpx.HTTPError, KeyError) as exc:
+            errors[symbol] = type(exc).__name__
+    return values, errors
+
+
+def rule_summary(rule):
+    return {key: str(getattr(rule,key)) for key in ('symbol','multiplier','tick','lot','minimum','digest','receipt_ms')}
+
+
+def check_revision(expected):
+    repo = CONFIG.parents[2]
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+    diff = subprocess.check_output(['git','status','--porcelain','--untracked-files=all','--',
+                                    'src/dorothy/research/microstructure','configs/v5.1'],
+                                   cwd=repo, text=True)
+    if head != expected or diff:
+        raise ValueError('registration requires the current checked-in code and protocol')
+
+
+def dispatch(args):
+    mode = args.micro_action
+    spec = json.loads(CONFIG.read_bytes())
+    root = args.root.absolute()
+    if mode in {'status', 'report'}:
+        return status(root)
+    if mode == 'factors':
+        return {'formal': registry(spec), 'exploratory': list(EXPLORATORY), 'research_status': 'DATA_BLOCKED'}
+    create = mode in {'capture', 'instruments', 'preregister', 'archive', 'paper-start'}
+    if create and root == default_root():
+        root.parent.mkdir(mode=0o700, exist_ok=True)
+    store = Store(root, create=create)
+    if mode == 'health':
+        return store.verify() | {'bytes': byte_budget(root), 'safety': SAFETY, 'scheduled': False}
+    if mode == 'paper-report':
+        return status(root)['paper']
+    if mode == 'instruments':
+        if args.refresh:
+            with store.writer():
+                rules, errors = refresh_rules(store)
+            return {'instruments': [rule_summary(rule) for rule in rules.values()], 'errors': errors}
+        return [rule_summary(store.rule(path.stem)) for path in store.folder('rules').glob('*.json')
+                if len(path.stem) == 64]
+    if mode == 'capture':
+        with store.writer():
+            rules, errors = refresh_rules(store)
+            normalize = Normalizer(rules)
+            captures = asyncio.run(capture(lambda frames: store.batch(frames, normalize), seconds=args.seconds,
+                                           receipt_id=uuid4().hex, max_frames=args.max_frames))
+        return {'rules': [rule_summary(rule) for rule in rules.values()], 'errors': errors,
+                'capture': captures, 'integrity': store.verify(), 'safety': SAFETY}
+    if mode == 'archive':
+        data = MarketREST().get(args.kind, args.symbol, cursor=args.cursor, bar=args.bar)
+        value = {'symbol': args.symbol, 'kind': args.kind, 'source': data.source, 'raw_sha': data.digest,
+                 'received': data.received.isoformat(), 'status': 'PIT_UNPROVEN', 'raw': data.payload.decode()}
+        with store.writer():
+            byte_budget(root)
+            key = put(store.folder('rules'), '.historical.json', canonical(value))
+        return {'archive': key, 'status': value['status'], 'count': len(data.rows)}
+    if mode == 'capital':
+        rule = store.rule(args.rule)
+        if rule.symbol != args.symbol:
+            raise ValueError('rule instrument mismatch')
+        def fx():
+            return {'usdt_per_cny': args.usdt_per_cny, 'source': args.fx_source, 'observed_ms': args.fx_at}
+        return capital(rule, price=args.price, cny=args.virtual_cny, now_ms=utc_ms(),
+                       fx=fx() if all((args.usdt_per_cny, args.fx_source, args.fx_at)) else None)
+    if mode == 'build-bars':
+        with store.writer():
+            byte_budget(root)
+            key, data = gold(store,spec,start=args.start,end=args.end,as_of=args.as_of,interval=args.interval)
+        summary = {symbol: dict(Counter(row['status'] for row in values)) for symbol, values in data['bars'].items()}
+        cross_check = {}
+        if args.compare_native and args.interval in (60, 300, 900):
+            client = MarketREST()
+            for symbol in sorted(PRODUCTS):
+                response = client.get('trade', symbol, cursor=args.end, bar=f'{args.interval//60}m')
+                cross_check[symbol] = compare_native(data['bars'][symbol], response.rows)
+        return {'snapshot':key,'coverage':summary,'status':data['status'],'cross_check':cross_check}
+    if mode == 'preregister':
+        check_revision(args.code)
+        with store.writer():
+            key = register(store,spec,code_sha=args.code,recorded_ms=utc_ms())
+        return {'registration':key,'status':'REGISTERED_NOT_STARTED'}
+    if mode == 'evaluate':
+        with store.writer():
+            byte_budget(root)
+            key, report = evaluate_registration(store,args.registration,as_of=args.as_of)
+        return report | {'snapshot':key}
+    if mode == 'study-window':
+        with store.writer():
+            byte_budget(root)
+            key, item = seal_sample_window(store,args.registration,start=args.start,end=args.end,as_of=args.as_of)
+        return {'sample':key,'rows':len(item['rows']),'status':item['status']}
+    if mode == 'paper-start':
+        check_revision(args.code)
+        with store.writer():
+            path = store.folder('paper')/'evidence.sqlite3'
+            return Paper(store,create=not path.exists()).start(capital_usdt=args.virtual_usdt,code_sha=args.code,now_ms=utc_ms())
+    if mode == 'paper-stop':
+        return Paper(store).stop(now_ms=utc_ms())
+    if mode == 'paper-funding':
+        with store.writer():
+            outcomes = settled_funding(args.symbol,store=store)
+            for event in outcomes:
+                if event['settled_ms'] == args.settled_at:
+                    from .research import timed_book
+                    events = load_events(store,start=args.settled_at-30000,end=args.settled_at)
+                    mark = timed_book(events,args.symbol,args.settled_at,cut_ms=args.settled_at)
+                    if mark:
+                        row = Paper(store).settle(event,now_ms=utc_ms(),mark=mark['price'])
+                        return {'status':'RECORDED' if row else 'NO_POSITION','event':row}
+        return {'status':'FUNDING_DATA_BLOCKED'}
+    events = load_events(store,start=args.decision-30000,end=args.decision+30000)
+    order = Order(args.symbol,args.side,args.native,args.decision,args.latency_ms)
+    rule = store.rule(args.rule)
+    outputs = {name: {'fill': (taker(events,order,rule,fee_bps=fees['taker']) if args.method == 'taker'
+                              else maker(events,order,rule,fee_bps=fees['maker']))}
+               for name, fees in spec['fee_scenarios_bps'].items()}
+    if args.paper_account:
+        evidence = {'events': sorted({event['receipt'] for event in events}), 'rule': args.rule,
+                    'order': {'symbol': args.symbol, 'side': args.side, 'native': args.native,
+                              'method': args.method, 'account': args.paper_account,
+                              'decision_ms': args.decision, 'latency_ms': args.latency_ms}}
+        with store.writer():
+            byte_budget(root)
+            key = put(store.folder('gold'), '.replay', canonical(evidence))
+            row = Paper(store).append('replay-'+key,order,outputs['stress']['fill'],
+                                      account=args.paper_account,now_ms=utc_ms(),evidence=key)
+        outputs['paper'] = row
+    return {'mode':'PAPER','scenarios':outputs,'safety':SAFETY}

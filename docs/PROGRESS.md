@@ -100,3 +100,7 @@ Funding 冻结了 60 个月包和 1,826 根现货日线。严格时点无可配�
 ## V5.0 Evidence Engine
 
 只读 Terminal、隔离前向回放和账本恢复已验证。既有 DTS-001 历史结论仍为 INCONCLUSIVE，新增正式前向为 NOT_STARTED。Mac mini 仍待验收。[交付](v5.0/V50_RELEASE_REPORT.md)
+
+## V5.1 Short-Horizon Alpha/Beta
+
+独立的数据捕获、分层回执、四周期聚合、候选特征、Beta、统计、模拟执行及只读 Terminal 已纳入工程。笔记本公共连接验证阻塞，确认性研究仍缺数据。详见 [V5.1 工程报告](v5.1/V51_RELEASE_REPORT.md)。

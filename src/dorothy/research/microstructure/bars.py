@@ -1,0 +1,126 @@
+"""UTC trade aggregation with explicit continuity evidence."""
+from bisect import bisect_left
+from collections import defaultdict
+from decimal import Decimal
+
+from ...quant.micro.okx import identity
+
+INTERVALS = (5, 60, 300, 900)
+MAX_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
+VERIFIED = {'VERIFIED', 'SYNTHETIC'}
+
+
+def chronological(events):
+    return sorted(events, key=lambda v: (v['received_ms'], v.get('ordinal', 0), v['available_ms'],
+                                          v.get('receipt', ''), v.get('batch_order', 0)))
+
+
+def coverage(events, symbol):
+    streams = {}
+    intervals = []
+
+    def advance(stream, until, observed):
+        endpoints, receipts = stream[1:]
+        if until > endpoints[-1]:
+            endpoints.append(until)
+            receipts.append(max(receipts[-1], observed))
+    for row in chronological(events):
+        session = row['session']
+        when = row['event_ms']
+        payload = row['payload']
+        if row['kind'] == 'session':
+            for key in [key for key in streams if key[0] == session]:
+                if row['status'] == 'WATERMARK':
+                    advance(streams[key], when - 3000, row['available_ms'])
+                else:
+                    intervals.append((*streams.pop(key), key[1]))
+            continue
+        if row.get('symbol') != symbol or row.get('channel') not in {'trades', 'trades-all'}:
+            continue
+        key = session, row['channel']
+        if row['kind'] == 'subscription' and key not in streams:
+            if row['origin'] in ('PUBLIC', 'SYNTHETIC'):
+                streams[key] = [when, [when], [row['available_ms']]]
+        if row['kind'] != 'trade' or key not in streams:
+            continue
+        if row['status'] in VERIFIED:
+            advance(streams[key], when, row['available_ms'])
+        elif row['status'] != 'DUPLICATE':
+            intervals.append((*streams.pop(key), row['channel']))
+    return intervals + [(*value, key[1]) for key, value in streams.items()]
+
+
+def evidence_at(events, symbol, start_ms, end_ms, *, cut_ms):
+    selected = [row for row in events if row['available_ms'] <= cut_ms]
+    return next((channel for begin, ends, _, channel in coverage(selected, symbol)
+                 if begin <= start_ms and ends[-1] >= end_ms), None)
+
+
+def aggregate(events, symbol, start_ms, end_ms, seconds, *, as_of_ms):
+    identity(symbol)
+    width = seconds * 1000
+    if (seconds not in INTERVALS or start_ms % width or end_ms % width
+            or not 0 < end_ms - start_ms <= MAX_WINDOW_MS):
+        raise ValueError('unsupported or unaligned bar range')
+    eligible = [row for row in chronological(events) if row['available_ms'] <= as_of_ms]
+    spans = coverage(eligible, symbol)
+    by_bucket = defaultdict(list)
+    rejected = set()
+    for row in eligible:
+        when = row['event_ms']
+        if row['kind'] != 'trade' or row['symbol'] != symbol or not start_ms <= when < end_ms:
+            continue
+        bucket = when - when % width
+        if row['status'] in VERIFIED:
+            by_bucket[bucket].append(row)
+        elif row['status'] != 'DUPLICATE':
+            rejected.add(bucket)
+    result = []
+    for left in range(start_ms, end_ms, width):
+        right = left + width
+        rows = by_bucket[left]
+        covering = [span for span in spans if span[0] <= left and span[1][-1] >= right]
+        if right > as_of_ms:
+            status = 'BAR_PARTIAL'
+        elif left in rejected or not covering:
+            status = 'DATA_GAP'
+        else:
+            status = 'VERIFIED' if rows else 'NO_TRADE'
+        selected = [row for row in rows if covering and row['channel'] == covering[0][3]]
+        trade_status = ('AGGREGATED_TRADES' if covering[0][3] == 'trades' else 'TRADES_ALL') if covering else None
+        if rows and not selected and status == 'VERIFIED':
+            status = 'DATA_GAP'
+        values = [row['payload'] for row in selected] if status == 'VERIFIED' else []
+        prices = [Decimal(item['price']) for item in values]
+        buy = sum(Decimal(item['quote']) for item in values if item['side'] == 'buy')
+        sell = sum(Decimal(item['quote']) for item in values if item['side'] == 'sell')
+        proof = covering[0][2][bisect_left(covering[0][1], right)] if covering else None
+        result.append({'symbol': symbol, 'seconds': seconds, 'start_ms': left, 'end_ms': right,
+                       'status': status, 'trade_source': trade_status,
+                       'available_ms': max(right, proof) if proof is not None else None,
+                       'input_receipts': sorted({row['receipt'] for row in selected if row.get('receipt')}),
+                       'open': str(prices[0]) if prices else None, 'high': str(max(prices)) if prices else None,
+                       'low': str(min(prices)) if prices else None, 'close': str(prices[-1]) if prices else None,
+                       'count': sum(item['count'] for item in values) if status in VERIFIED | {'NO_TRADE'} else None,
+                       'base': str(sum(Decimal(item['base']) for item in values)) if status in VERIFIED | {'NO_TRADE'} else None,
+                       'quote': str(buy + sell) if status in VERIFIED | {'NO_TRADE'} else None,
+                       'buy_quote': str(buy) if status in VERIFIED | {'NO_TRADE'} else None,
+                       'sell_quote': str(sell) if status in VERIFIED | {'NO_TRADE'} else None,
+                       'scope': ('SYNTHETIC' if any(row['origin'] == 'SYNTHETIC' for row in eligible)
+                                 else 'PUBLIC')})
+    return result
+
+
+def compare_native(bars, observations):
+    official = {int(row[0]): row for row in observations if len(row) == 9 and row[-1] == '1'}
+    comparisons = []
+    for bar in bars:
+        matched = official.get(bar['start_ms'])
+        if matched is None or bar['status'] != 'VERIFIED':
+            continue
+        prices = [Decimal(bar[key]) for key in ('open', 'high', 'low', 'close')]
+        comparisons.append({'start_ms': bar['start_ms'],
+                            'ohlc_match': prices == [Decimal(x) for x in matched[1:5]],
+                            'base_difference': str(Decimal(bar['base']) - Decimal(matched[6])),
+                            'quote_difference': str(Decimal(bar['quote']) - Decimal(matched[7]))})
+    return comparisons

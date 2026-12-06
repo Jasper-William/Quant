@@ -1,0 +1,15 @@
+{
+  "release": "ALETHEIA V5.1",
+  "capture": "CAPTURE_BLOCKED",
+  "historical_replay": "PIT_UNPROVEN",
+  "confirmation": "DATA_BLOCKED",
+  "exploratory": "NO_EMPIRICAL_RESULTS",
+  "verified_alpha_candidates": 0,
+  "verified_fee_rates": 0,
+  "capital_feasibility": "CAPITAL_INPUTS_BLOCKED",
+  "device": "DEFERRED_MAC_VALIDATION",
+  "LIVE_TRADING_ENABLED": false,
+  "REAL_ORDER_ENDPOINTS_ENABLED": false,
+  "PRIVATE_ACCOUNT_API_ENABLED": false,
+  "PRODUCTION_DEPLOYMENT_ENABLED": false
+}

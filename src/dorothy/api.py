@@ -52,6 +52,17 @@ def create_app(settings=None):
         data = default_status(s.home,limit=limit,inference=True)
         data['scheduled'] = s.config['scheduler'].get('forward_enabled') is True
         return result(data)
+    @app.get('/research/microstructure/status', dependencies=[Depends(auth)])
+    def microstructure_status(request: Request, symbol: str = 'BTC-USDT-SWAP', interval: int = 5):
+        from .quant.micro.okx import PRODUCTS
+        from .research.microstructure.bars import INTERVALS
+        from .research.microstructure.cli import default_root, status as micro_status
+        if (symbol not in PRODUCTS or interval not in INTERVALS or
+                any(key not in {'symbol', 'interval'} or len(request.query_params.getlist(key)) != 1
+                    for key in request.query_params)):
+            raise HTTPException(422, '仅允许白名单产品和 5s、1m、5m、15m 周期')
+        return result(micro_status(default_root(s.home), symbol=symbol, interval=interval))
+
     @app.get('/system/resources',dependencies=[Depends(auth)])
     def system_resources(): return result(resources(s))
     @app.get('/data/sources',dependencies=[Depends(auth)])

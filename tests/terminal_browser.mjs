@@ -76,7 +76,7 @@ try {
     ['overview','数据覆盖','OVERVIEW'],['bitcoin','真实现货行情','BITCOIN'],
     ['gold',useArchive?'HISTORICAL_SAMPLE':'历史报价','GOLD'],['derivatives','持仓量归档及快照','DERIVATIVES'],
     ['macro','观测与版本',null],['research',useArchive?'24 个预设组合':'已注册因子','RESEARCH'],
-    ['forward','Forward Research',null],['warehouse','SQLite 元数据',null],['system','任务与失败明细',null],
+    ['forward','Forward Research',null],['short-horizon','Market Data Monitor',null],['warehouse','SQLite 元数据',null],['system','任务与失败明细',null],
   ];
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await cdp('Page.navigate',{url:address});
@@ -113,6 +113,17 @@ try {
       } else {
         assert.ok(await js("document.querySelector('#screen').innerText.includes('NOT_STARTED')"));
       }
+    }
+    if (path==='short-horizon') {
+      assert.ok(await js("document.querySelector('#screen').innerText.includes('NO_DATA')"));
+      assert.ok(await js("document.querySelector('#screen').innerText.includes('DATA_BLOCKED')"));
+      await js("const intervalSelect=document.querySelector('[aria-label=聚合周期]'); intervalSelect.value='60'; intervalSelect.dispatchEvent(new Event('change'))");
+      await until(()=>js("document.querySelector('#screen')?.innerText.includes('Beta & Risk')"),'V5.1 1m view');
+      const evidence=join(home,'.runtime','v51-microstructure');
+      await mkdir(evidence,{recursive:true,mode:0o700});
+      await writeFile(join(evidence,'schema'),'invalid synthetic receipt');
+      await js("document.querySelector('#refresh').click()");
+      await until(()=>js("document.querySelector('#screen')?.innerText.includes('EVIDENCE_BLOCKED')"),'V5.1 integrity failure');
     }
     if (filename && output) {
       await mkdir(output,{recursive:true,mode:0o700});

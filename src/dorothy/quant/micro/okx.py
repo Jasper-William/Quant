@@ -57,6 +57,9 @@ class Observation:
 class PublicOKX:
     """One bounded client, using credential-free, allowlisted GET requests only."""
 
+    endpoints = ENDPOINTS
+    bars = ('1m','5m','15m','1H','4H','1Dutc')
+
     def __init__(self, *, transport=None, clock=monotonic, wait=sleep):
         self.transport = transport
         self.clock = clock
@@ -65,7 +68,7 @@ class PublicOKX:
 
     def get(self, kind, symbol, *, cursor=None, limit=100, bar='1m'):
         identity(symbol)
-        if kind not in ENDPOINTS or not 1 <= limit <= 100 or bar not in ('1m','5m','15m','1H','4H','1Dutc'):
+        if kind not in self.endpoints or not 1 <= limit <= 100 or bar not in self.bars:
             raise ValueError('unsupported public request')
         swap = symbol.endswith('-SWAP')
         if kind in {'tiers','mark','index','funding','oi'} and not swap:
@@ -85,9 +88,14 @@ class PublicOKX:
             if kind == 'index':
                 params['instId'] = symbol.removesuffix('-SWAP')
             if cursor is not None:
-                milliseconds(cursor)
+                if kind == 'history-trades':
+                    if not str(cursor).isascii() or not str(cursor).isdigit() or len(str(cursor)) > 24:
+                        raise ValueError('invalid trade cursor')
+                    params['type'] = '1'
+                else:
+                    milliseconds(cursor)
                 params['after'] = str(cursor)
-        url = HOST + ENDPOINTS[kind]
+        url = HOST + self.endpoints[kind]
         with httpx.Client(transport=self.transport, trust_env=False, follow_redirects=False,
                           timeout=httpx.Timeout(7)) as client:
             for attempt in range(2):

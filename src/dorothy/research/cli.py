@@ -40,9 +40,14 @@ def add_parser(root):
     sub.add_parser('validation-evaluate').add_argument('id')
     from .forward.cli import add_parsers
     add_parsers(sub)
+    from .microstructure.cli import add_parser as add_microstructure
+    add_microstructure(sub)
 
 
 def dispatch(settings,args):
+    if args.action == 'microstructure':
+        from .microstructure.cli import dispatch as microstructure
+        return microstructure(args)
     if args.action.startswith('forward-'):
         from .forward.cli import dispatch as forward
         return forward(args)

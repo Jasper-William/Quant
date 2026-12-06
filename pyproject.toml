@@ -7,7 +7,18 @@ name = "dorothy-core"
 dynamic = ["version"]
 description = "Local-first personal financial data infrastructure"
 requires-python = ">=3.12,<3.13"
-dependencies = ["duckdb>=1.4,<2", "pytz>=2025.2", "polars>=1.35,<2", "numpy>=2.3,<3", "httpx>=0.28,<1", "pydantic>=2.12,<3", "fastapi>=0.120,<1", "uvicorn>=0.38,<1", "psutil>=7,<8"]
+dependencies = [
+    "duckdb>=1.4,<2",
+    "pytz>=2025.2",
+    "polars>=1.35,<2",
+    "numpy>=2.3,<3",
+    "httpx>=0.28,<1",
+    "pydantic>=2.12,<3",
+    "fastapi>=0.120,<1",
+    "uvicorn>=0.38,<1",
+    "psutil>=7,<8",
+    "websockets>=15,<18",
+]
 [project.scripts]
 dorothy = "dorothy.cli:main"
 [dependency-groups]

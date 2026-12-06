@@ -3,12 +3,14 @@
 const screen = document.querySelector('#screen');
 const toolbar = document.querySelector('#toolbar');
 const titles = {
+  'short-horizon': 'ALETHEIA 短周期研究 V5.1',
   overview: '系统总览', bitcoin: '比特币现货', gold: '黄金现货报价', derivatives: '永续合约研究',
   macro: '宏观经济', research: '金融因子实验室', forward: 'ALETHEIA Research Terminal V5.0', warehouse: '金融数据仓库', system: '系统监控', micro: 'Micro Quant 模拟组合',
 };
 const asset = 'BINANCE:SPOT:BTCUSDT';
 const dayMs = 86400000;
 const state = {
+  shortHorizon: {symbol: 'BTC-USDT-SWAP', interval: '5'},
   bitcoin: {interval: '1d', days: 120, limit: 80, offset: 0},
   gold: {interval: '1h', quote_type: 'bid', instrument: 'DUKASCOPY:XAUUSD', offset: 0, limit: 48},
   derivatives: {days: 45, channel: 'oi_archive', limit: 100, offset: 0},
@@ -654,7 +656,61 @@ async function forward() {
   ];
 }
 
-const pages={overview,bitcoin,gold,derivatives,macro,research,warehouse,system,micro,forward};
+async function shortHorizon() {
+  const form = state.shortHorizon;
+  const {data} = await api('/research/microstructure/status', {symbol: form.symbol, interval: form.interval});
+  const clock = ms => ms ? utc(new Date(ms).toISOString()) : 'N/A';
+  const feed = Object.entries(data.feed).flatMap(([symbol, channels]) =>
+    Object.entries(channels).map(([channel, row]) => ({symbol, channel, ...row})));
+  const books = Object.entries(data.books).map(([symbol, row]) => ({symbol, ...row}));
+  const accounts = Object.entries(data.paper.accounts || {}).map(([name, row]) => ({name, ...row}));
+  const tests = data.study?.splits?.holdout || [];
+  toolbar.append(
+    control('OKX 产品', form.symbol, 'select', value => set(form, 'symbol', value), data.markets),
+    control('聚合周期', form.interval, 'select', value => set(form, 'interval', value),
+      [['5','5s'],['60','1m'],['300','5m'],['900','15m']]),
+    button('导出 JSON', () => {
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
+      link.href = url;
+      link.download = 'aletheia-v51-research.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }),
+  );
+  const chart = data.bars.filter(row => row.status === 'VERIFIED').map(row =>
+    ({time: new Date(row.end_ms).toISOString(), close: Number(row.close)}));
+  return [
+    cards([['采集证据',data.status,'OKX 公共现货与永续'],['统计状态',data.research_status,'主预测期 30 秒'],
+      ['资金可行性',data.capital_status,data.fee_status],['模拟账本',data.paper.status,'PAPER · LIVE DISABLED']]),
+    panel('Market Data Monitor', table([['产品','symbol'],['频道','channel'],['质量','status'],
+      ['事件 UTC',row=>clock(row.event_ms)],['接收 UTC',row=>clock(row.received_ms)],['延迟 ms','lag_ms']],feed),
+      table([['产品','symbol'],['盘口序列','sequence'],['价差 USDT','spread'],['买档','bid_levels'],['卖档','ask_levels']],books),
+      table([['数据状态','name'],['事件数','count']],Object.entries(data.coverage).map(([name,count])=>({name,count})))),
+    plot('多周期收盘价',chart,{time:'time',field:'close',unit:'USDT · UTC',step:Number(form.interval)*1000}),
+    panel('多周期数据质量',table([['截止 UTC',row=>clock(row.end_ms)],['状态','status'],
+      ['成交来源','trade_source'],['收盘价','close'],['成交笔数','count']],data.bars.slice(-20))),
+    panel('Alpha Lab',table([['产品','symbol'],['决策 UTC',row=>clock(row.decision_ms)],
+      ...data.factors.map(name=>[name,row=>row.values[name]])],data.features,'NO_DATA · 因子候选等待时点证据'),
+      table([['候选','factor'],['产品','symbol'],['残差 IC','pearson_residual'],['Rank IC','spearman_residual'],
+        ['样本','n'],['IC 置信区间',row=>row.intervals?.ic_ci],['成本前','cost_before_mean'],
+        ['成本后','cost_after_mean'],['Holm p','holm_p'],['结论','status']],tests,'DATA_BLOCKED · 暂无符合条件的留出结果')),
+    panel('Beta & Risk',table([['产品','symbol'],['窗口','window'],['状态','status'],
+      ['Alpha 截距','alpha_intercept'],['现货 Beta','beta_spot'],['BTC 市场 Beta','beta_btc_market'],
+      ['R²','r_squared'],['残差波动','residual_volatility'],['缺失数','missing_count'],
+      ['基差',row=>data.basis[row.symbol]]],data.beta)),
+    panel('Paper Trading',table([['账户','name'],['虚拟本金','initial_usdt'],['现金','cash'],
+      ['持仓',row=>Object.entries(row.positions).map(([symbol,size])=>symbol+' '+size)],['总敞口','gross_exposure'],
+      ['净敞口','net_exposure'],['累计费','fees_total'],['Funding','funding_total'],['最大回撤','max_drawdown']],
+      accounts,'NOT_STARTED · 尚无独立模拟账本'),
+      table([['账户','account_id'],['UTC 决策',row=>utc(row.event_time)],['状态',row=>row.payload.status],
+        ['本次成交',row=>row.payload.filled_native],['费用',row=>row.payload.fee],
+        ['滑点',row=>row.payload.slippage]],data.paper.orders || []),
+      table([['账户','name'],['最近净值 USDT','equity_curve']],accounts)),
+  ];
+}
+
+const pages={overview,bitcoin,gold,derivatives,macro,research,warehouse,system,micro,forward,'short-horizon':shortHorizon};
 
 async function render() {
   const ticket=++run;

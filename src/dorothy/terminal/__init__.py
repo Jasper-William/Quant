@@ -16,7 +16,7 @@ VIEWS = ('/system/status','/system/resources','/jobs/history','/market/ohlcv','/
          '/data/sources','/data/assets','/data/coverage','/data/quality','/data/futures/funding',
          '/data/futures/open-interest','/data/macro','/data/macro/series','/data/gold','/data/warehouse',
          '/data/research-readiness','/research/factors','/research/factor-series','/research/experiments','/research/datasets',
-         '/research/forward/status','/micro/status','/micro/events','/micro/history','/micro/timeline')
+         '/research/forward/status','/research/microstructure/status','/micro/status','/micro/events','/micro/history','/micro/timeline')
 MICRO_WRITES = frozenset(('/micro/configure', '/micro/start', '/micro/preview',
                           *('/micro/session/' + action for action in ('pause','resume','close','end','tick'))))
 

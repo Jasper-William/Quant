@@ -1,0 +1,32 @@
+{
+  "version": "V51_SHORT_HORIZON_V1",
+  "family": "THREE_ALPHA_CANDIDATES_X_TWO_SWAPS",
+  "train_start_utc": "2026-12-08T00:00:00+00:00",
+  "validation_start_utc": "2026-12-15T00:00:00+00:00",
+  "holdout_start_utc": "2026-12-22T00:00:00+00:00",
+  "holdout_end_utc": "2027-01-19T00:00:00+00:00",
+  "sample_interval_ms": 30000,
+  "primary_horizon_seconds": 30,
+  "exploratory_horizons_seconds": [5, 15, 60, 300, 900],
+  "lookback_ms": 14460000,
+  "embargo_ms": 900000,
+  "factor_frequency_seconds": 5,
+  "decision_delay_ms": 500,
+  "max_book_age_ms": 1000,
+  "beta_windows": [60, 240],
+  "primary_beta_window": 240,
+  "min_samples": 240,
+  "min_utc_day_blocks": 14,
+  "hac_lag": 20,
+  "bootstrap_reps": 1000,
+  "seed": 51,
+  "family_alpha": 0.05,
+  "expected_direction": "POSITIVE",
+  "primary_trade_channel": "trades-all",
+  "cost_model": "OBSERVED_DEPTH_FINAL_FUNDING_V1",
+  "fee_scenarios_bps": {
+    "low": {"maker": 1, "taker": 3},
+    "middle": {"maker": 2, "taker": 5},
+    "stress": {"maker": 5, "taker": 10}
+  }
+}

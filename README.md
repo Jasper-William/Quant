@@ -318,6 +318,10 @@ V4.3 与 V4.4 状态见 [数据覆盖](docs/V4.3_DATA_REPORT.md) 和 [策略验�
 
 冻结前向协议、连续模拟账户、证据账本、归因研究和只读 Terminal 已纳入本版。Mac mini 生产运行待独立授权。[交付报告](docs/v5.0/V50_RELEASE_REPORT.md) · [隔离复现](docs/v5.0/V50_REPRODUCIBILITY.md)
 
+### V5.1 — ALETHEIA Short-Horizon Alpha/Beta
+
+独立研究 OKX BTC/ETH 现货与 USDT 永续，支持 5s、1m、5m、15m 公共事件聚合、盘口和成交候选特征、滚动 Beta 及虚拟执行。当前设备的公共行情连接验收为 `CAPTURE_BLOCKED`。历史 K 线无法恢复逐笔订单流和 L2。研究证据与 V5.0 日线实验隔离，真实账户与订单保持关闭。[工程报告](docs/v5.1/V51_RELEASE_REPORT.md)
+
 ### 早期 DOROTHY AGENT 路线记录
 
 目标：使用 AI 辅助金融研究、数据质量检查和报告生成。

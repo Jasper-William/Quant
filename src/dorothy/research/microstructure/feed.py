@@ -138,7 +138,7 @@ def venue_code(message):
 async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                   receipt_id, max_frames=50_000, proxy_mode='disabled', recovery=None,
                   products=PRODUCTS, channels=(*PUBLIC_CHANNELS, TRADE),
-                  settings=None, should_stop=None, continuous=False):
+                  settings=None, should_stop=None, continuous=False, utc_deadline_ms=None):
     """One capture lifecycle. File rotation never reconnects sockets."""
     maximum = 1800 if continuous else 120
     frame_cap = 1_800_000 if continuous else 50_000
@@ -158,10 +158,18 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
     deadline = loop.time() + seconds
     ordinal = 0
 
+    def utc_expired(received=None):
+        return utc_deadline_ms is not None and (clock() if received is None else received) >= utc_deadline_ms
+
+    def expired():
+        return loop.time() >= deadline or utc_expired()
+
     async def emit(url, session, raw, *, received=None, control=False):
         nonlocal ordinal
-        ordinal += 1
         received = clock() if received is None else received
+        if utc_expired(received):
+            return
+        ordinal += 1
         count = queue.qsize()
         counters['max_queue'] = max(counters['max_queue'], min(count+1, cfg.queue_size))
         if count >= cfg.queue_size * 3 // 4:
@@ -193,7 +201,7 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                           reconnect_count=attempt)
                 await socket.send(json.dumps({'op': 'subscribe', 'args': expected}))
                 started = last_read = loop.time()
-                while not stop.is_set():
+                while not stop.is_set() and not expired():
                     now = loop.time()
                     gap = recovery.take(session)
                     if gap:
@@ -220,6 +228,8 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                     except TimeoutError:
                         continue
                     received = clock()
+                    if utc_expired(received):
+                        break
                     last_read = loop.time()
                     if raw == b'pong':
                         if awaiting_pong is not None:
@@ -294,7 +304,7 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
         assigned = tuple(item for item in channels if item != TRADE) if role == 'depth' else (TRADE,)
         prior_failure = None
         for attempt in range(cfg.max_attempts):
-            if stop.is_set() or loop.time() >= deadline:
+            if stop.is_set() or expired():
                 return
             session = f'{receipt_id}:{role}:{attempt}'
             if role == 'trade' and prior_failure is not None and url == BUSINESS:
@@ -344,7 +354,7 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
         roles = [role for role, selected in (('depth', set(channels)-{TRADE}), ('trade', TRADE in channels)) if selected]
         workers = [group.create_task(worker(role)) for role in roles]
         try:
-            while not stop.is_set() and loop.time() < deadline and not all(task.done() for task in workers):
+            while not stop.is_set() and not expired() and not all(task.done() for task in workers):
                 if should_stop and should_stop():
                     counters['user_stopped'] = True
                     break

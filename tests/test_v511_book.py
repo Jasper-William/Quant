@@ -109,3 +109,35 @@ def test_pong_timeout_with_traffic_independent_tail_and_queue_overflow():
                  channels=('books5',),duration=.6,profile=cfg,consume=slow)
     assert counts['overflow']==1
     assert state(stored,'INGEST_OVERFLOW') and state(stored,'DISCONNECTED')
+
+
+def test_utc_deadline_excludes_frames_after_clock_jump():
+    start = 1796530604653
+    deadline = start + 120_000
+    now = start
+    received = 0
+    frames = []
+
+    class AdvancingSocket(Socket):
+        async def recv(self, **kwargs):
+            nonlocal now, received
+            result = await super().recv(**kwargs)
+            received += 1
+            if received == 2:
+                now = deadline + 30_000
+            return result
+
+    @asynccontextmanager
+    async def connection(_url):
+        yield AdvancingSocket(lambda args: [*ack(args), raw(event='notice', code='64010')])
+
+    async def collect():
+        return await asyncio.wait_for(capture(
+            frames.extend, seconds=120, connector=connection, clock=lambda: now,
+            receipt_id='deadline-fixture', channels=('books5',), products=('BTC-USDT',),
+            continuous=True, utc_deadline_ms=deadline), timeout=2)
+
+    counts = asyncio.run(collect())
+    assert counts['frames'] == 1 and not counts['reconnects']
+    assert frames and all(frame.received_ms < deadline for frame in frames)
+    assert not any(json.loads(frame.raw).get('event') == 'notice' for frame in frames)

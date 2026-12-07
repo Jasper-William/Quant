@@ -19,6 +19,7 @@ def test_segment_rotation_continues_same_subscription_and_checks_manifest(storag
             return replace(value,session=receipt_id+':trade:0',origin='PUBLIC')
         write(tuple(map(frame,(msg('trades-all',0), trade(400,1), trade(2500,2), trade(4500,3)))))
         assert options['continuous'] and not options['should_stop']()
+        assert options['utc_deadline_ms'] == T + 6000
         return {'frames':4}
     with store.writer():
         result = run_capture(store,rules={SYM:rule},errors={},network=Network(),products=(SYM,),
@@ -86,3 +87,19 @@ def test_replay_reads_older_snapshot_but_does_not_reuse_stale_book(storage):
     assert taker(events,order,rule,fee_bps=5)['status']=='FILLED'
     assert taker([r for r in events if r['event_ms']>T+45000],order,rule,fee_bps=5)['status']=='NO_EXECUTABLE_BOOK'
     assert taker(events,replace(order,decision_ms=T+79000),rule,fee_bps=5)['status']=='NO_EXECUTABLE_BOOK'
+
+
+def test_segment_rejects_a_frame_at_the_exclusive_deadline(storage):
+    store, rule = storage
+    clock = iter((T, T + 9000))
+
+    async def collect(write, *, utc_deadline_ms, **_):
+        first = msg('trades-all', 0)
+        write((first, replace(first, received_ms=utc_deadline_ms)))
+
+    with store.writer():
+        result = run_capture(store, rules={SYM:rule}, errors={}, network=Network(), products=(SYM,),
+                             channels=('trades-all',), seconds=6, segment_seconds=2,
+                             clock=lambda: next(clock), capture_run=collect)
+    assert result['status'] == 'FAILED' and result['reason'] == 'StreamFault'
+    assert [row['last_received_ms'] for _, row in store.receipts()] == [T]

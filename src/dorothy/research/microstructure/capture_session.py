@@ -65,6 +65,9 @@ class Segments:
     def __call__(self, frames):
         current = []
         for frame in frames:
+            if frame.received_ms >= self.plan['deadline_ms']:
+                self.write(current)
+                raise StreamFault('CAPTURE_TIMESTAMP_OUTSIDE_SESSION')
             index = self.index(frame.received_ms)
             if index > self.number:
                 self.write(current)
@@ -139,6 +142,7 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
             counters = asyncio.run(capture_run(segments,seconds=seconds,receipt_id=tag,max_frames=max_frames,
                                   recovery=recovery,proxy_mode=network.proxy_mode,products=products,channels=channels,
                                   settings=cfg,should_stop=signal.exists,continuous=True,
+                                  clock=clock,utc_deadline_ms=plan['deadline_ms'],
                                   connector=connector or partial(connect,network=network)))
             if counters.get('user_stopped'):
                 outcome, reason = 'STOPPED', 'STOP_REQUESTED'

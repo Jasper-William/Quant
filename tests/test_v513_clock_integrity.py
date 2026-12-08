@@ -395,3 +395,32 @@ def test_high_uncertainty_is_distinct_from_unstable_or_biased_wall_clock():
     assert result['reason']=='UNCERTAINTY_EXCEEDS_POLICY'
     assert result['wall_offset_ms']==150 and result['spread_ms']==0
     assert result['uncertainty_ms']==601
+
+
+def test_poll_gap_across_deadline_cannot_pass_as_continuous_capture():
+    from contextlib import asynccontextmanager
+    from dorothy.research.microstructure.feed import capture
+
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    clock.start()
+    clock.started = replace(clock.started,monotonic_ns=clock.started.monotonic_ns-7_198_000*NS_MS)
+
+    @asynccontextmanager
+    async def offline(_):
+        raise ConnectionResetError
+        yield
+
+    def process_pause():
+        time.step(4000)
+        return False
+
+    async def collect():
+        return await asyncio.wait_for(capture(lambda _:None,seconds=7200,continuous=True,
+            connector=offline,receipt_id='pause',products=STAGE2_PRODUCTS,channels=FORMAL_CHANNELS,
+            utc_deadline_ms=clock.utc_ms(clock.started)+7_200_000,limits=STAGE2_SESSION,
+            storage_guard=lambda:None,should_stop=process_pause,capture_clock=clock),3)
+
+    result = asyncio.run(collect())
+    assert result['admission_closed_clock']['monotonic_ns']-clock.started.monotonic_ns > 7_200_000*NS_MS
+    assert clock.safety_stop and clock.status=='MONOTONIC_CLOCK_DISCONTINUITY'

@@ -8,6 +8,8 @@ from ...quant.micro.okx import identity
 INTERVALS = (5, 60, 300, 900)
 MAX_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
 VERIFIED = {'VERIFIED', 'SYNTHETIC'}
+TRADE_CHANNELS = {'trades', 'trades-all'}
+TRADE_RECOVERY_CONTROLS = {'CONTINUITY_BREAK', 'TRADE_RECOVERY_PENDING', 'FEED_RECOVERED'}
 
 
 def chronological(events):
@@ -17,6 +19,7 @@ def chronological(events):
 
 def coverage(events, symbol):
     streams = {}
+    pending = {}
     intervals = []
 
     def advance(stream, until, observed):
@@ -28,16 +31,53 @@ def coverage(events, symbol):
         session = row['session']
         when = row['event_ms']
         payload = row['payload']
+        if row['kind'] == 'connection' and row['status'] in TRADE_RECOVERY_CONTROLS:
+            channel = payload.get('channel')
+            if row['origin'] != 'PUBLIC' or payload.get('symbol') != symbol or channel not in TRADE_CHANNELS:
+                continue
+            key = session, channel
+            if row['status'] == 'TRADE_RECOVERY_PENDING':
+                pending[key] = {'event_id': payload.get('event_id')}
+            elif row['status'] == 'CONTINUITY_BREAK':
+                if key in streams:
+                    intervals.append((*streams.pop(key), channel))
+                pending[key] = {'broken': True}
+            elif key in pending:
+                candidate = pending[key]
+                first = payload.get('first_valid_ms')
+                if (not candidate.get('broken') and candidate.get('receipt')
+                        and candidate['receipt'] == payload.get('evidence_receipt')
+                        and candidate['ack_ms'] == payload.get('ack_ms')
+                        and candidate['event_id'] == payload.get('event_id')
+                        and payload.get('new_generation') == session
+                        and payload.get('validation') == 'VERIFIED_DURABLE_MARKET_DATA'
+                        and type(first) is int and candidate['available_ms'] <= first <= row['received_ms']):
+                    streams[key] = [first, [first], [row['available_ms']]]
+                    pending.pop(key)
+            continue
         if row['kind'] == 'session':
+            if row['status'] != 'WATERMARK':
+                for key in [key for key in pending if key[0] == session]:
+                    pending.pop(key)
             for key in [key for key in streams if key[0] == session]:
                 if row['status'] == 'WATERMARK':
                     advance(streams[key], when - 3000, row['available_ms'])
                 else:
                     intervals.append((*streams.pop(key), key[1]))
             continue
-        if row.get('symbol') != symbol or row.get('channel') not in {'trades', 'trades-all'}:
+        if row.get('symbol') != symbol or row.get('channel') not in TRADE_CHANNELS:
             continue
         key = session, row['channel']
+        if key in pending:
+            candidate = pending[key]
+            if row['kind'] == 'subscription' and row['status'] == 'SUBSCRIBED':
+                candidate['ack_ms'] = row['received_ms']
+            elif row['kind'] == 'trade' and row['status'] == 'VERIFIED' and 'ack_ms' in candidate:
+                candidate.setdefault('receipt', row.get('receipt'))
+                candidate.setdefault('available_ms', row['available_ms'])
+            elif row['kind'] == 'trade' and row['status'] not in {'VERIFIED', 'DUPLICATE'}:
+                candidate['broken'] = True
+            continue
         if row['kind'] == 'subscription' and key not in streams:
             if row['origin'] in ('PUBLIC', 'SYNTHETIC'):
                 streams[key] = [when, [when], [row['available_ms']]]

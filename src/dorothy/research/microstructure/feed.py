@@ -9,6 +9,8 @@ import ssl
 
 from ...quant.micro.okx import ENDPOINTS, PRODUCTS, PublicOKX, identity
 from ...quant.micro.network import Network, network_code
+from .capture_policy import ORDINARY_SESSION, STAGE2_SESSION, StorageSafetyStop
+from .capture_queue import CaptureQueue, Latency
 
 PUBLIC = 'wss://ws.okx.com/ws/v5/public'
 BUSINESS = 'wss://ws.okx.com/ws/v5/business'
@@ -16,6 +18,7 @@ PUBLIC_CHANNELS = ('books', 'books5', 'bbo-tbt', 'open-interest', 'funding-rate'
 MAX_FRAME = 500_000
 TRADE = 'trades-all'
 AUX_DEPTH = {'books5', 'bbo-tbt'}
+AUXILIARY_DEPTH = 'AUXILIARY_DEPTH'
 MARKET_CONTROLS = frozenset({'DISCONNECTED', 'INGEST_OVERFLOW', 'STREAM_END', 'INVALID_FRAME',
                              'SUBSCRIPTION_ERROR', 'WATERMARK'})
 
@@ -62,6 +65,7 @@ def subscriptions(url, *, aggregated=False, products=PRODUCTS, channels=None):
 
 def connect(url, *, network=None):
     from websockets.asyncio.client import connect as Client
+    from .ws_compat import ResetSafeClientConnection
 
     class NoRedirect(Client):
         def process_redirect(self, exc):
@@ -72,7 +76,8 @@ def connect(url, *, network=None):
     options = network or Network()
     return NoRedirect(url, proxy=options.route('websocket'), ssl=ssl.create_default_context(),
                       ping_interval=None, max_size=MAX_FRAME, max_queue=16,
-                      open_timeout=options.connect_timeout, close_timeout=1)
+                      open_timeout=options.connect_timeout, close_timeout=1,
+                      create_connection=ResetSafeClientConnection)
 
 
 async def receive(socket, *, idle=12, heartbeat=4):
@@ -95,17 +100,25 @@ class CaptureSettings:
     pong_seconds: float = 4
     ack_seconds: float = 12
     snapshot_seconds: float = 12
-    watchdog_seconds: float = 75
+    watchdog_seconds: float = 60
     max_attempts: int = 8
     poll_seconds: float = .25
+    queue_bytes: int = 32 * 1024**2
+    recovery_seconds: float = 90
+    drain_seconds: float = 5
 
     def __post_init__(self):
         if not 1 <= self.batch_size <= min(64, self.queue_size) or not 4 <= self.queue_size <= 2048:
             raise ValueError('invalid capture queue or batch capacity')
         if not 1 <= self.max_attempts <= 16 or any(not 0 < value <= 90 for value in (
                 self.flush_seconds, self.idle_seconds, self.pong_seconds, self.ack_seconds,
-                self.snapshot_seconds, self.watchdog_seconds, self.poll_seconds)):
+                self.snapshot_seconds, self.watchdog_seconds, self.poll_seconds,
+                self.recovery_seconds, self.drain_seconds)):
             raise ValueError('invalid capture timing')
+        if not MAX_FRAME <= self.queue_bytes <= 64 * 1024**2:
+            raise ValueError('invalid capture byte capacity')
+        if self.watchdog_seconds > 60 or self.idle_seconds + self.pong_seconds > 60:
+            raise ValueError('invalid market or transport watchdog threshold')
 
 
 class Recovery:
@@ -113,6 +126,8 @@ class Recovery:
     def __init__(self):
         self.lock = Lock()
         self.pending = {}
+        self.generations = {}
+        self.trade_breaks = {}
 
     def request(self, connection, symbol):
         with self.lock:
@@ -122,12 +137,64 @@ class Recovery:
         with self.lock:
             return self.pending.pop(connection, None)
 
+    def arm(self, session, keys):
+        with self.lock:
+            self.generations[session] = {key: {} for key in keys}
+
+    def observe(self, rows, available_ms, receipt):
+        with self.lock:
+            if not self.generations:
+                return
+            for row in rows:
+                session = row['session']
+                fields = self.generations.get(session, {}).get((row.get('symbol'), row.get('channel')))
+                if fields is None:
+                    continue
+                if row['kind'] == 'subscription' and row['status'] == 'SUBSCRIBED':
+                    fields['ack_ms'] = row['received_ms']
+                elif 'ack_ms' in fields and row['origin'] == 'PUBLIC' and session not in self.trade_breaks:
+                    payload = row['payload']
+                    if row['kind'] == 'trade' and row['status'] in {'STALE', 'CLOCK_SKEW', 'OUT_OF_ORDER'}:
+                        self.trade_breaks[session] = {
+                            'symbol': row['symbol'], 'channel': row['channel'],
+                            'trade_status': row['status'], 'event_ms': row['event_ms'],
+                            'received_ms': row['received_ms'], 'receipt': receipt}
+                    if row['status'] != 'VERIFIED':
+                        continue
+                    if row['kind'] == 'book' and payload['action'] == 'snapshot':
+                        fields['snapshot_ms'] = row['received_ms']
+                    if row['kind'] == 'trade' or ('snapshot_ms' in fields and payload['action'] == 'update'):
+                        fields.setdefault('first_valid_ms', available_ms)
+                        fields.setdefault('evidence_receipt', receipt)
+                        fields['last_valid_ms'] = available_ms
+                        fields['last_valid_event_ms'] = row['event_ms']
+
+    def trade_break(self, session):
+        with self.lock:
+            return self.trade_breaks.get(session)
+
+    def ready(self, session):
+        with self.lock:
+            return {key: value.copy() for key, value in self.generations.get(session, {}).items()
+                    if 'first_valid_ms' in value}
+
+    def release(self, session):
+        with self.lock:
+            self.generations.pop(session, None)
+            self.pending.pop(session, None)
+            self.trade_breaks.pop(session, None)
+
 
 class StreamFault(ValueError):
-    def __init__(self, reason, *, symbol=None, code=None):
+    def __init__(self, reason, *, symbol=None, code=None, evidence=None):
         super().__init__(reason)
         self.symbol = symbol
         self.code = code
+        self.evidence = evidence
+
+
+class CaptureWriteFailure(RuntimeError):
+    """The durable writer stopped; callers must seal an incomplete session."""
 
 
 def venue_code(message):
@@ -135,28 +202,55 @@ def venue_code(message):
     return value if value == '0' or (value.isascii() and value.isdigit() and len(value) == 5) else 'UNKNOWN'
 
 
+def disconnect_reason(exc, proxy_mode):
+    from websockets.exceptions import ConnectionClosed
+
+    if isinstance(exc, StreamFault):
+        return str(exc)
+    if isinstance(exc, ConnectionResetError):
+        return 'CONNECTION_RESET'
+    if isinstance(exc, ConnectionClosed):
+        return 'WS_CONNECTION_CLOSED'
+    return network_code(exc, proxied=proxy_mode != 'disabled')
+
+
 async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                   receipt_id, max_frames=50_000, proxy_mode='disabled', recovery=None,
                   products=PRODUCTS, channels=(*PUBLIC_CHANNELS, TRADE),
-                  settings=None, should_stop=None, continuous=False, utc_deadline_ms=None):
+                  settings=None, should_stop=None, continuous=False, utc_deadline_ms=None,
+                  limits=ORDINARY_SESSION, storage_guard=None):
     """One capture lifecycle. File rotation never reconnects sockets."""
-    maximum = 1800 if continuous else 120
-    frame_cap = 1_800_000 if continuous else 50_000
+    if limits is STAGE2_SESSION:
+        if not continuous or seconds != limits.seconds or storage_guard is None or utc_deadline_ms is None:
+            raise ValueError('stage2 requires a single 7200-second UTC session and a storage guard')
+    elif limits is not ORDINARY_SESSION:
+        raise ValueError('unsupported capture limits')
+    maximum = limits.seconds if continuous else 120
+    frame_cap = limits.frames if continuous else 50_000
     if not 0 < seconds <= maximum or not 1 <= max_frames <= frame_cap:
         raise ValueError('capture must be bounded')
     if not channels or not set(channels) <= {*PUBLIC_CHANNELS, TRADE}:
         raise ValueError('unsupported capture channel')
     cfg = settings or CaptureSettings()
+    track_durable_progress = recovery is not None
     recovery = recovery or Recovery()
-    queue = asyncio.Queue(maxsize=cfg.queue_size)
+    queue = CaptureQueue(cfg.queue_size, cfg.queue_bytes)
     counters = {'frames': 0, 'reconnects': 0, 'backpressure': 0, 'overflow': 0,
                 'preferred_failed': False, 'limit_reached': False, 'feed_failed': False,
-                'max_queue': 0, 'writer_batches': 0, 'user_stopped': False}
+                'writer_batches': 0, 'user_stopped': False, 'overflow_disconnects': 0,
+                'protected_channel_drops': 0, 'unadmitted_frames': 0, 'auxiliary_shed_count': 0, 'written_frames': 0}
     rng = Random(seed)
     stop = asyncio.Event()
+    producers_done = asyncio.Event()
     loop = asyncio.get_running_loop()
+    started_at = loop.time()
     deadline = loop.time() + seconds
     ordinal = 0
+    pending_admissions = 0
+    gap_counter = 0
+    gaps = {}
+    shed = {}
+    write_times, serialization_times, disk_times = Latency(), Latency(), Latency()
 
     def utc_expired(received=None):
         return utc_deadline_ms is not None and (clock() if received is None else received) >= utc_deadline_ms
@@ -164,32 +258,48 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
     def expired():
         return loop.time() >= deadline or utc_expired()
 
-    async def emit(url, session, raw, *, received=None, control=False):
-        nonlocal ordinal
+    async def emit(url, session, raw, *, received=None, control=False, auxiliary=None):
+        nonlocal ordinal, pending_admissions
         received = clock() if received is None else received
         if utc_expired(received):
             return
         ordinal += 1
-        count = queue.qsize()
-        counters['max_queue'] = max(counters['max_queue'], min(count+1, cfg.queue_size))
-        if count >= cfg.queue_size * 3 // 4:
+        if queue.pressured():
             counters['backpressure'] += 1
-        frame = Frame(url, session, received, raw, ordinal=ordinal)
-        if queue.full() and not control:
+        if queue.full(len(raw)) and not control:
             counters['overflow'] += 1
+        if auxiliary and (queue.pressured() or queue.full(len(raw))):
+            counters['auxiliary_shed_count'] += 1
+            symbol, channel = auxiliary
+            item = shed.setdefault((session, symbol, channel), {
+                'symbol':symbol, 'channel':channel, 'generation':session, 'start_ms':received,
+                'quality_event':'AUXILIARY_SHED', 'source':url,
+                'entry_threshold_slots':cfg.queue_size * 3 // 4,
+                'entry_threshold_bytes':cfg.queue_bytes * 3 // 4, 'count':0})
+            item['end_ms'] = received
+            item['count'] += 1
+            return
+        frame = Frame(url, session, received, raw, ordinal=ordinal)
+        pending_admissions += 1
+        try:
             await queue.put(frame)
-            await log(url, session, 'INGEST_OVERFLOW')
-            raise StreamFault('INGEST_OVERFLOW')
-        await queue.put(frame)
+        except asyncio.CancelledError:
+            if not control:
+                counters['unadmitted_frames'] += 1
+            raise
+        finally:
+            pending_admissions -= 1
 
     async def log(url, session, status, **fields):
         payload = {'capture_status': status, 'proxy_mode': proxy_mode, **fields}
         await emit(url, session, json.dumps(payload, separators=(',', ':')).encode(), control=True)
 
-    async def run_socket(url, session, expected, attempt, prior_failure):
+    async def run_socket(url, session, expected, attempt, prior_failure, open_gaps):
         from websockets.exceptions import ConnectionClosed
         expected_keys = {(entry['instId'], entry['channel']) for entry in expected}
         subscribed, snapshots, last_book = {}, {}, {}
+        durable_timestamps = {}
+        durable_observed = {}
         sensors = {key: {'first_snapshot_ms': None, 'last_event_ms': None, 'last_received_ms': None,
                          'snapshot_count': 0, 'update_count': 0} for key in expected_keys}
         opened_ms = clock()
@@ -197,12 +307,44 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
         try:
             await log(url, session, 'CONNECTING', reconnect_count=attempt)
             async with connector(url) as socket:
+                link_ms = clock()
+                for key in sorted(expected_keys):
+                    gap = open_gaps.get(key[0])
+                    if gap and gap['trigger_reason'] == 'TRADE_CONTINUITY_BREAK':
+                        await log(url, session, 'TRADE_RECOVERY_PENDING', symbol=key[0],
+                                  channel=key[1], event_id=gap['event_id'])
                 await log(url, session, 'SUBSCRIBING', subscriptions=expected, requested_ms=clock(),
                           reconnect_count=attempt)
                 await socket.send(json.dumps({'op': 'subscribe', 'args': expected}))
                 started = last_read = loop.time()
+                last_probe = started
                 while not stop.is_set() and not expired():
                     now = loop.time()
+                    progress = recovery.ready(session)
+                    notice = recovery.trade_break(session)
+                    if notice:
+                        await log(url, session, 'CONTINUITY_BREAK', **notice)
+                        raise StreamFault('TRADE_CONTINUITY_BREAK', symbol=notice['symbol'], evidence=notice)
+                    for key, observed in progress.items():
+                        if durable_timestamps.get(key)!=observed['last_valid_ms']:
+                            durable_timestamps[key] = observed['last_valid_ms']
+                            durable_observed[key] = now
+                        record = open_gaps.get(key[0])
+                        if record is None:
+                            continue
+                        duration = observed['first_valid_ms'] - record['detected_ms']
+                        if duration > cfg.recovery_seconds * 1000:
+                            raise StreamFault('RECOVERY_DEADLINE', symbol=key[0])
+                        evidence = {k:v for k,v in record.items() if k != 'monotonic_deadline'}
+                        closed = evidence | observed | {'new_generation':session, 'channel':key[1],
+                            'reconnect_ms':link_ms, 'gap_end_ms':observed['first_valid_ms'],
+                            'recovery_duration_ms':duration, 'gap_classification':'CLOSED',
+                            'validation':'VERIFIED_DURABLE_MARKET_DATA'}
+                        await log(url, session, 'FEED_RECOVERED', **closed)
+                        gaps[record['event_id']] = closed
+                        open_gaps.pop(key[0])
+                    if any(now >= limit for limit in (entry['monotonic_deadline'] for entry in open_gaps.values())):
+                        raise StreamFault('RECOVERY_DEADLINE')
                     gap = recovery.take(session)
                     if gap:
                         raise StreamFault('BOOK_SEQUENCE_GAP', symbol=gap)
@@ -211,6 +353,9 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                     for key, accepted in subscribed.items():
                         if key[1] == 'books' and key not in snapshots and now - accepted >= cfg.snapshot_seconds:
                             raise StreamFault('SNAPSHOT_TIMEOUT', symbol=key[0])
+                        if (track_durable_progress and key[1] == 'books'
+                                and now - durable_observed.get(key, accepted) >= cfg.watchdog_seconds):
+                            raise StreamFault('BOOK_DURABLE_PROGRESS_TIMEOUT', symbol=key[0])
                     for key, seen in last_book.items():
                         if now - seen >= cfg.watchdog_seconds:
                             await log(url, session, 'STALE_WATCHDOG', symbol=key[0], channel=key[1],
@@ -218,8 +363,9 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                             raise StreamFault('BOOK_WATCHDOG_TIMEOUT', symbol=key[0])
                     if awaiting_pong is not None and now >= awaiting_pong:
                         raise StreamFault('PONG_TIMEOUT')
-                    if awaiting_pong is None and now - last_read >= cfg.idle_seconds:
+                    if awaiting_pong is None and now - last_probe >= cfg.idle_seconds:
                         await socket.send('ping')
+                        last_probe = now
                         last_ping_ms = clock()
                         await log(url, session, 'PING', ping_ms=last_ping_ms)
                         awaiting_pong = loop.time() + cfg.pong_seconds
@@ -235,20 +381,24 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                         if awaiting_pong is not None:
                             awaiting_pong = None
                             last_pong_ms = received
-                            await log(url, session, 'WATERMARK', pong_ms=received, ping_ms=last_ping_ms)
+                            heartbeat = 'TRANSPORT_PONG' if open_gaps else 'WATERMARK'
+                            await log(url, session, heartbeat, pong_ms=received, ping_ms=last_ping_ms)
                         continue
-                    await emit(url, session, raw, received=received)
-                    counters['frames'] += 1
-                    if counters['frames'] >= max_frames:
-                        counters['limit_reached'] = True
-                        stop.set()
                     try:
                         message = json.loads(raw)
                         event = message.get('event')
                         arg = message.get('arg') or {}
                         key = (arg.get('instId'), arg.get('channel'))
                     except (ValueError, AttributeError, TypeError):
+                        await emit(url, session, raw, received=received)
                         raise StreamFault('INVALID_MESSAGE') from None
+                    auxiliary = (key if event is None and key in expected_keys and key[1] in AUX_DEPTH
+                                 and message.get('data') else None)
+                    await emit(url, session, raw, received=received, auxiliary=auxiliary)
+                    counters['frames'] += 1
+                    if counters['frames'] >= max_frames:
+                        counters['limit_reached'] = True
+                        stop.set()
                     if event == 'error':
                         raise StreamFault('SUBSCRIPTION_ERROR', symbol=key[0], code=venue_code(message))
                     if event == 'subscribe' and key in expected_keys:
@@ -283,31 +433,31 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
             raise
         except Exception as exc:
             details = {'exception_type': type(exc).__name__, 'close_code': None, 'close_reason': None,
-                       'reason': str(exc) if isinstance(exc, StreamFault)
-                       else network_code(exc, proxied=proxy_mode != 'disabled'),
+                       'reason': disconnect_reason(exc, proxy_mode),
                        'symbol': getattr(exc, 'symbol', None), 'ack_code': exc.code if isinstance(exc, StreamFault) else None}
             if isinstance(exc, ConnectionClosed):
                 details['close_code'] = exc.rcvd.code if exc.rcvd is not None else 1006
                 details['close_reason'] = 'VENUE_CLOSE_REASON_REDACTED' if exc.rcvd and exc.rcvd.reason else None
-                details['reason'] = 'WS_CONNECTION_CLOSED'
             await log(url, session, 'DISCONNECTED', reconnect_count=attempt, opened_ms=opened_ms,
                       disconnect_ms=clock(), ping_ms=last_ping_ms, pong_ms=last_pong_ms,
                       sequence_gap_count=int(details['reason']=='BOOK_SEQUENCE_GAP'),
-                      stale_transition_count=int(details['reason']=='BOOK_WATCHDOG_TIMEOUT'),
+                      stale_transition_count=int(details['reason'] in {
+                          'BOOK_WATCHDOG_TIMEOUT', 'TRADE_CONTINUITY_BREAK'}),
                       channels=[{'symbol': sym, 'channel': ch, **item} for (sym,ch),item in sorted(sensors.items())],
                       **details)
             raise
 
     async def worker(role):
+        nonlocal gap_counter
         from websockets.exceptions import WebSocketException
         url = PUBLIC if role == 'depth' else BUSINESS
         assigned = tuple(item for item in channels if item != TRADE) if role == 'depth' else (TRADE,)
-        prior_failure = None
-        for attempt in range(cfg.max_attempts):
-            if stop.is_set() or expired():
-                return
+        prior_failure = prior_reason = None
+        open_gaps = {}
+        attempt = 0
+        while not stop.is_set() and not expired():
             session = f'{receipt_id}:{role}:{attempt}'
-            if role == 'trade' and prior_failure is not None and url == BUSINESS:
+            if role == 'trade' and prior_reason not in (None, 'TRADE_CONTINUITY_BREAK') and url == BUSINESS:
                 counters['preferred_failed'] = True
                 url, assigned = PUBLIC, ('trades',)
                 await log(url, session, 'FALLBACK_STARTED', fallback_from=TRADE, fallback_to='trades')
@@ -317,19 +467,62 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
             expected = subscriptions(url, products=products, channels=assigned)
             if not expected:
                 return
+            if track_durable_progress:
+                recovery.arm(session, [(item['instId'], item['channel']) for item in expected
+                                       if item['channel'] in ('books', 'trades', TRADE)])
             try:
-                await run_socket(url, session, expected, attempt, prior_failure)
-            except (OSError, ValueError, WebSocketException):
+                await run_socket(url, session, expected, attempt, prior_failure, open_gaps)
+            except (OSError, ValueError, WebSocketException) as exc:
                 counters['reconnects'] += 1
                 prior_failure = clock()
-                if attempt + 1 < cfg.max_attempts:
-                    await asyncio.sleep(min(3, .1 * 2**attempt + rng.random()/20))
+                reason = disconnect_reason(exc, proxy_mode)
+                prior_reason = reason
+                if reason == 'RECOVERY_DEADLINE':
+                    for record in open_gaps.values():
+                        event_id = record['event_id']
+                        gaps[event_id] |= {'validation':'TIMED_OUT', 'new_generation':session}
+                        await log(url, session, 'FEED_RECOVERY_DEADLINE', **gaps[event_id])
+                    counters['feed_failed'] = True
+                    return
+                durable = recovery.ready(session)
+                for item in expected:
+                    symbol, channel = item['instId'], item['channel']
+                    if channel not in ('books', 'trades', TRADE) or symbol in open_gaps:
+                        continue
+                    gap_counter += 1
+                    previous = durable.get((symbol, channel), {})
+                    trigger = exc.evidence if isinstance(exc, StreamFault) else None
+                    gap_start = previous.get('last_valid_ms', prior_failure)
+                    if trigger:
+                        gap_start = previous.get('last_valid_event_ms', prior_failure)
+                        if trigger['symbol'] == symbol:
+                            gap_start = min(gap_start, trigger['event_ms'], trigger['received_ms'])
+                    record = {'event_id':f'{receipt_id}:gap:{gap_counter}', 'instrument':symbol,
+                              'symbol':symbol, 'channel':channel, 'role':role, 'old_generation':session,
+                              'trigger_reason':reason, 'detected_ms':prior_failure, 'teardown_ms':clock(),
+                              'gap_start_ms':min(prior_failure, gap_start),
+                              'gap_end_ms':None,
+                              'gap_classification':'OPEN', 'validation':'PENDING'}
+                    if trigger:
+                        record['continuity_evidence'] = trigger
+                    gaps[record['event_id']] = record
+                    open_gaps[symbol] = record | {'monotonic_deadline':loop.time() + cfg.recovery_seconds}
+                    await log(url, session, 'FEED_SUPERVISOR', **record)
+                attempt += 1
+                if attempt % cfg.max_attempts == 0:
+                    await log(url, session, 'FEED_RETRIES_EXHAUSTED', role=role, generation=attempt)
+                    if not open_gaps:
+                        counters['feed_failed'] = True
+                        return
+                await asyncio.sleep(min(3, .1 * 2 ** min((attempt - 1) % cfg.max_attempts, 5)
+                                         + rng.random() / 20))
             else:
                 return
-        counters['feed_failed'] = True
+            finally:
+                recovery.release(session)
 
     async def writer():
-        while not (stop.is_set() and queue.empty()):
+        while not (producers_done.is_set() and queue.empty()):
             try:
                 first = await asyncio.wait_for(queue.get(), cfg.flush_seconds)
             except TimeoutError:
@@ -346,25 +539,68 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                         batch.append(await asyncio.wait_for(queue.get(), max(0, flush_at-loop.time())))
                     except TimeoutError:
                         break
-            await asyncio.to_thread(consume, tuple(batch))
+            if counters.get('storage_hard_stop'):
+                counters['unwritten_storage_frames'] += len(batch)
+                continue
+            began = loop.time()
+            try:
+                timing = await asyncio.to_thread(consume, tuple(batch))
+            except StorageSafetyStop as exc:
+                counters['storage_stop_reason'] = str(exc)
+                counters['storage_hard_stop'] = True
+                counters['written_frames'] += exc.committed_frames
+                counters['unwritten_storage_frames'] = len(batch) - exc.committed_frames
+                stop.set()
+                continue
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise CaptureWriteFailure(type(exc).__name__) from exc
+            write_times.add(loop.time() - began)
+            if isinstance(timing, list):
+                for serialized, written in timing:
+                    serialization_times.add(serialized)
+                    disk_times.add(written)
             counters['writer_batches'] += 1
+            counters['written_frames'] += len(batch)
 
     async with asyncio.TaskGroup() as group:
-        group.create_task(writer())
+        writer_task = group.create_task(writer())
         roles = [role for role, selected in (('depth', set(channels)-{TRADE}), ('trade', TRADE in channels)) if selected]
         workers = [group.create_task(worker(role)) for role in roles]
         try:
             while not stop.is_set() and not expired() and not all(task.done() for task in workers):
+                if storage_guard is not None and (reason := storage_guard()):
+                    counters['storage_stop_reason'] = reason
+                    break
                 if should_stop and should_stop():
                     counters['user_stopped'] = True
                     break
                 await asyncio.sleep(min(.25, max(0, deadline-loop.time())))
         finally:
-            for task in workers:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
             stop.set()
+            try:
+                await asyncio.wait_for(asyncio.gather(*workers, return_exceptions=True), cfg.drain_seconds)
+            except TimeoutError:
+                if pending_admissions or counters['unadmitted_frames'] or not queue.empty():
+                    counters['feed_failed'] = True
+                    counters['admission_drain_timeout'] = True
+            finally:
+                try:
+                    if shed and not writer_task.done() and not utc_expired():
+                        async with asyncio.timeout(cfg.drain_seconds):
+                            for (session, _, _), item in shed.items():
+                                await log(item['source'], session, 'AUXILIARY_SHED', **item)
+                except TimeoutError:
+                    counters['feed_failed'] = True
+                finally:
+                    producers_done.set()
+    counters.update(max_queue=queue.peak, queue_peak_bytes=queue.peak_bytes,
+                    queue_high_water_ms=round(queue.high_seconds * 1000, 3),
+                    auxiliary_shed_details=list(shed.values()),
+                    recovery_gaps=list(gaps.values()),
+                    open_gaps=sum(item['gap_classification']=='OPEN' for item in gaps.values()),
+                    batch_latency=write_times.summary(), serialization_latency=serialization_times.summary(),
+                    disk_write_latency=disk_times.summary(),
+                    writer_frames_per_second=round(counters['written_frames']/max(loop.time()-started_at, .001), 2))
     return counters
 
 

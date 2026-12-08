@@ -7,7 +7,7 @@ import json
 import zlib
 
 from ...quant.micro.okx import decimal, identity
-from .feed import AUX_DEPTH, BUSINESS, MARKET_CONTROLS, PUBLIC, subscriptions, venue_code
+from .feed import AUXILIARY_DEPTH, AUX_DEPTH, BUSINESS, MARKET_CONTROLS, PUBLIC, subscriptions, venue_code
 
 TRADE_CHANNELS = {'trades-all', 'trades'}
 BOOK_CHANNELS = {'books', 'books5', 'bbo-tbt'}
@@ -190,9 +190,9 @@ class Normalizer:
                               else 'AWAITING_INCREMENT' if payload else 'GAP' if state=='BOOK_GAP'
                               else state}
                 if channel in AUX_DEPTH and payload:
-                    annotation = {'actual_channel': channel, 'current_book_state': 'DEGRADED_DEPTH',
+                    annotation = {'actual_channel': channel, 'current_book_state': AUXILIARY_DEPTH,
                                   'executable': False}
-                    state = 'DEGRADED_DEPTH'
+                    state = AUXILIARY_DEPTH
                 event.update(kind='book', status=state, payload=(payload or {}) | annotation)
             else:
                 event.update(kind='public_metric', payload=row)

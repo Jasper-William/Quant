@@ -4,7 +4,7 @@ import json
 from ...quant.cost import amount
 from ...quant.micro.okx import PRODUCTS, historical_funding
 from .analytics import CANDIDATES, MARKETS, book_path, features, l1, label, rolling_beta
-from .bars import INTERVALS, aggregate, chronological
+from .bars import INTERVALS, TRADE_CHANNELS, TRADE_RECOVERY_CONTROLS, aggregate, chronological
 from .feed import MarketREST
 from .paper import Order, taker
 from .statistics import boundaries, evaluate, source_hash
@@ -14,8 +14,7 @@ EVENT_BUDGET = 250_000
 MAX_GRID_MS = 2 * 86_400_000
 FEATURE_DELAY = 500
 MAX_CAPTURE_WARMUP = 1_830_000
-RESEARCH_KINDS = {'session','subscription','trade','book'}
-TRADE_CHANNELS = {'trades-all','trades'}
+RESEARCH_KINDS = {'session','subscription','trade','book','connection'}
 
 
 def load_events(store, *, start, end, keep=None, kinds=None):
@@ -32,6 +31,8 @@ def uses_market_stream(row):
     kind = row['kind']
     channel = row.get('channel')
     return (kind == 'session' or (kind == 'book' and channel == 'books')
+            or (kind == 'connection' and row['status'] in TRADE_RECOVERY_CONTROLS
+                and row['payload'].get('channel') in TRADE_CHANNELS)
             or (kind in {'trade','subscription'} and channel in TRADE_CHANNELS))
 
 
@@ -39,7 +40,7 @@ def replay_events(store, symbol, when, *, end):
     # Read actual stream anchors, not carry-forwards. Every old quote still faces the existing freshness gate.
     return load_events(store,start=when-MAX_CAPTURE_WARMUP,end=end,kinds=RESEARCH_KINDS,
                        keep=lambda row: uses_market_stream(row) and
-                       (row['kind']=='session' or row.get('symbol')==symbol))
+                       (row['kind']=='session' or row.get('symbol',row['payload'].get('symbol'))==symbol))
 
 
 def analytical_events(store, *, start, end):

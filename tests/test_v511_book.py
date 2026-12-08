@@ -107,8 +107,11 @@ def test_pong_timeout_with_traffic_independent_tail_and_queue_overflow():
                         max_attempts=1)
     _,counts=run(lambda _:lambda args:[*ack(args), *[raw(event='notice',code='64010')]*25],
                  channels=('books5',),duration=.6,profile=cfg,consume=slow)
-    assert counts['overflow']==1
-    assert state(stored,'INGEST_OVERFLOW') and state(stored,'DISCONNECTED')
+    assert counts['overflow']>=1 and counts['backpressure']>=counts['overflow']
+    assert counts['max_queue']==cfg.queue_size
+    assert counts['overflow_disconnects']==0 and not state(stored,'DISCONNECTED')
+    assert counts['frames']==26
+    assert sum(json.loads(frame.raw).get('event')=='notice' for frame in stored)==25
 
 
 def test_utc_deadline_excludes_frames_after_clock_jump():

@@ -9,19 +9,22 @@ import os
 from pathlib import Path
 from secrets import token_hex
 import shutil
+from time import perf_counter
 from types import SimpleNamespace
 
 import polars as pl
 
 from ...core import atomic_bytes, lock
 from ..forward.ledger import private_root
+from .capture_policy import MANIFEST_MAX_BYTES, ORDINARY_SESSION, STAGE2_SESSION, StorageSafetyStop
 from .events import Rule
-from .feed import Frame, utc_ms
+from .feed import AUXILIARY_DEPTH, AUX_DEPTH, Frame, utc_ms
 
 SCHEMA = 'ALETHEIA_MICROSTRUCTURE_1'
 MAX_BATCHES = 100_000
-MAX_STORE_BYTES = 2 * 1024**3
-MIN_FREE = 1024**3
+CAPTURE_BATCH_FILES = 3  # Bronze, Silver, and the receipt that commits both.
+MAX_STORE_BYTES = ORDINARY_SESSION.bytes
+MIN_FREE = ORDINARY_SESSION.free_bytes
 FOLDERS = ('bronze', 'silver', 'receipts', 'rules', 'gold', 'registrations', 'samples', 'metadata')
 SILVER = {'kind': pl.String, 'symbol': pl.String, 'channel': pl.String, 'status': pl.String,
           'event_ms': pl.Int64, 'received_ms': pl.Int64, 'ordinal': pl.Int64,
@@ -31,8 +34,11 @@ SILVER = {'kind': pl.String, 'symbol': pl.String, 'channel': pl.String, 'status'
 
 def silver_rows(raw):
     for row in pl.read_parquet(BytesIO(raw)).iter_rows(named=True):
-        yield {key: value for key, value in row.items() if value is not None} | {
-            'payload': json.loads(row['payload'])}
+        payload = json.loads(row['payload'])
+        if row['kind'] == 'book' and row['channel'] in AUX_DEPTH and row['status'] == 'DEGRADED_DEPTH':
+            row['status'] = AUXILIARY_DEPTH
+            payload.update(current_book_state=AUXILIARY_DEPTH, executable=False)
+        yield {key: value for key, value in row.items() if value is not None} | {'payload': payload}
 
 
 def canonical(value):
@@ -91,7 +97,7 @@ def storage_usage(root):
                 raise ValueError('unsafe storage entry')
             total += path.stat().st_size
             count += 1
-            if count >= MAX_BATCHES or total >= MAX_STORE_BYTES:
+            if count >= ORDINARY_SESSION.max_files or total >= MAX_STORE_BYTES:
                 raise ValueError('capture storage budget exhausted')
     if shutil.disk_usage(root).free < MIN_FREE:
         raise ValueError('insufficient disk space')
@@ -112,11 +118,62 @@ class CaptureBudget:
 
     def reserve(self, bytes_needed):
         # Preflight this immutable batch; counting an already present object is conservative.
-        if (self.bytes + bytes_needed > self.limit or self.files + 3 >= MAX_BATCHES
+        if (self.bytes + bytes_needed > self.limit or self.files + CAPTURE_BATCH_FILES >= ORDINARY_SESSION.max_files
                 or shutil.disk_usage(self.root).free - bytes_needed < MIN_FREE):
             raise ValueError('capture storage budget exhausted')
         self.bytes += bytes_needed
-        self.files += 3
+        self.files += CAPTURE_BATCH_FILES
+
+
+class Stage2CaptureBudget:
+    """Count market writes and reserve independent space for draining and sealing."""
+    DRAIN_BYTES = 128 * 1024**2
+
+    def __init__(self, root, segments):
+        self.root = root
+        self.seal_files = segments + 3
+        self.seal_bytes = self.seal_files * MANIFEST_MAX_BYTES
+        self.bytes = 0
+        self.files = 0
+        for folder in root.iterdir():
+            if folder.is_symlink() or (folder.name not in (*FOLDERS, 'sessions', 'schema')):
+                raise ValueError('stage2 requires a dedicated evidence root')
+            entries = (folder,) if folder.name == 'schema' else folder.iterdir()
+            for entry in entries:
+                is_rule = (folder.name == 'rules' and entry.suffix == '.json'
+                           and len(entry.stem) == 64 and not set(entry.stem) - set('0123456789abcdef'))
+                is_lock = folder.name == 'metadata' and entry.name == 'writer.lock'
+                if folder.name != 'schema' and not (is_rule or is_lock):
+                    raise ValueError('stage2 requires a fresh evidence root')
+                if entry.is_symlink() or not entry.is_file():
+                    raise ValueError('unsafe stage2 storage entry')
+                self.files += 1
+                self.bytes += entry.stat().st_size
+        if self.bytes + self.seal_bytes >= STAGE2_SESSION.bytes:
+            raise StorageSafetyStop('STAGE2_DIRECTORY_LIMIT')
+
+    def check(self, pending_bytes=0):
+        if self.bytes + self.seal_bytes + pending_bytes >= STAGE2_SESSION.bytes:
+            return 'STAGE2_DIRECTORY_LIMIT'
+        try:
+            free = shutil.disk_usage(self.root).free
+        except OSError:
+            return 'STAGE2_DISK_STATUS_UNAVAILABLE'
+        if free - self.seal_bytes - pending_bytes < STAGE2_SESSION.free_bytes:
+            return 'STAGE2_DISK_FREE_FLOOR'
+        if self.files + self.seal_files + CAPTURE_BATCH_FILES >= STAGE2_SESSION.max_files:
+            return 'STAGE2_FILE_LIMIT'
+        return None
+
+    def stop_reason(self):
+        return self.check(self.DRAIN_BYTES)
+
+    def reserve(self, bytes_needed):
+        reason = self.check(bytes_needed)
+        if reason:
+            raise StorageSafetyStop(reason)
+        self.bytes += bytes_needed
+        self.files += CAPTURE_BATCH_FILES
 
 
 class Store:
@@ -164,7 +221,7 @@ class Store:
         return Rule.from_row(item['symbol'], json.loads(body)['data'][0],
                              receipt_ms=item['received_ms'], digest=key)
 
-    def batch(self, frames, normalizer, *, budget=None):
+    def batch(self, frames, normalizer, *, budget=None, timings=None):
         if not 1 <= len(frames) <= 64:
             raise ValueError('invalid capture batch size')
         budget = budget or CaptureBudget(self.root)
@@ -183,12 +240,14 @@ class Store:
                                'kind': 'session', 'status': 'INVALID_FRAME', 'raw_sha': digest, 'ordinal': frame.ordinal,
                                'payload': {}})
                 normalizer.invalidate(frame.session)
+        serialization_started = perf_counter()
         raw = gzip.compress(b'\n'.join(bronze) + b'\n', compresslevel=3, mtime=0)
         values = [event | {'payload': canonical(event['payload']).decode()} for event in silver]
         buffer = BytesIO()
         pl.DataFrame(values, schema=SILVER).write_parquet(buffer)
         normalized = buffer.getvalue()
         budget.reserve(len(raw) + len(normalized) + 4_096)
+        write_started = perf_counter()
         bronze_id = put(self.folder('bronze'), '.jsonl.gz', raw)
         silver_id = put(self.folder('silver'), '.parquet', normalized)
         receipt = {'schema': SCHEMA, 'bronze': bronze_id, 'silver': silver_id,
@@ -198,7 +257,12 @@ class Store:
                    'frames': len(frames), 'bytes': len(raw) + len(normalized),
                    'connection_ids': sorted({frame.session for frame in frames}),
                    'rows': len(values), 'statuses': dict(Counter(event['status'] for event in silver))}
-        return put(self.folder('receipts'), '.json', canonical(receipt))
+        key = put(self.folder('receipts'), '.json', canonical(receipt))
+        if timings is not None:
+            timings.append((write_started - serialization_started, perf_counter() - write_started))
+        if normalizer.recovery is not None:
+            normalizer.recovery.observe(silver, max(self.clock(), receipt['available_ms']), key)
+        return key
 
     def receipts(self):
         rows = []

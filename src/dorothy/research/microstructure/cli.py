@@ -5,6 +5,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import shutil
 import subprocess
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from ...quant.micro.capital_policy import summary as policy_summary
 from ...quant.micro.network import NetworkFailure, load_network
 from .analytics import CANDIDATES
 from .bars import INTERVALS, compare_native
+from .capture_policy import MAX_READER_BATCHES, ORDINARY_SESSION, STAGE2_SESSION
 from .events import Normalizer
 from .feed import PUBLIC_CHANNELS, TRADE, CaptureSettings, MarketREST, Recovery, capture, connect, probe_websocket, utc_ms
 from .paper import ACCOUNTS, Order, Paper, capital, maker, taker
@@ -54,13 +56,14 @@ def add_parser(parent):
     for name in ('status', 'health', 'factors', 'paper-report', 'report', 'paper-stop',
                  'network', 'test-rest', 'test-websocket', 'capital-policy'):
         sub.add_parser(name)
+    sub.add_parser('stage2-preflight', help='只读显示阶段二限制与本机磁盘状态')
     p = sub.add_parser('instruments')
     p.add_argument('--refresh', action='store_true')
     p = sub.add_parser('capture', help='限时前台公共数据采集，Ctrl-C 停止')
     p.add_argument('--seconds', type=float, default=30)
     p.add_argument('--max-frames', type=int, default=50000)
     p = sub.add_parser('capture-session', help='有界公共行情会话，前台运行')
-    p.add_argument('--minutes', type=int, choices=range(1,31), required=True)
+    p.add_argument('--minutes', type=int, choices=range(1, ORDINARY_SESSION.seconds//60 + 1), required=True)
     p.add_argument('--segment-seconds', type=int, choices=range(1,121), default=120)
     p.add_argument('--queue-size',type=int,default=512)
     p.add_argument('--batch-size',type=int,default=64)
@@ -229,6 +232,16 @@ def dispatch(args):
     mode = args.micro_action
     spec = json.loads(CONFIG.read_bytes())
     root = args.root.absolute()
+    if mode == 'stage2-preflight':
+        parent = next(path for path in (root, *root.parents) if path.exists())
+        free = shutil.disk_usage(parent).free
+        return {'profile':STAGE2_SESSION.name, 'status':'BLOCKED_PENDING_ROUTE_HISTORICAL_MANIFEST_AND_START',
+                'phase2_seconds':STAGE2_SESSION.seconds, 'ordinary_max_seconds':ORDINARY_SESSION.seconds,
+                'directory_max_bytes':STAGE2_SESSION.bytes, 'disk_min_free_bytes':STAGE2_SESSION.free_bytes,
+                'directory_max_files':STAGE2_SESSION.max_files, 'ordinary_max_files':ORDINARY_SESSION.max_files,
+                'reader_max_batches':MAX_READER_BATCHES,
+                'disk_free_bytes':free, 'disk_free_satisfies_floor':free>=STAGE2_SESSION.free_bytes,
+                'paper_started':False, 'safety':SAFETY}
     if mode in {'status', 'report'}:
         return status(root)
     if mode == 'capital-policy':

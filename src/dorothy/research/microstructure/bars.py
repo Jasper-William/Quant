@@ -8,6 +8,8 @@ from ...quant.micro.okx import identity
 INTERVALS = (5, 60, 300, 900)
 MAX_WINDOW_MS = 2 * 24 * 60 * 60 * 1000
 VERIFIED = {'VERIFIED', 'SYNTHETIC'}
+TRADE_CHANNELS = {'trades', 'trades-all'}
+TRADE_RECOVERY_CONTROLS = {'CONTINUITY_BREAK', 'TRADE_RECOVERY_PENDING', 'FEED_RECOVERED'}
 
 
 def chronological(events):
@@ -15,8 +17,9 @@ def chronological(events):
                                           v.get('receipt', ''), v.get('batch_order', 0)))
 
 
-def coverage(events, symbol):
+def coverage(events, symbol, *, ordered=False):
     streams = {}
+    pending = {}
     intervals = []
 
     def advance(stream, until, observed):
@@ -24,20 +27,57 @@ def coverage(events, symbol):
         if until > endpoints[-1]:
             endpoints.append(until)
             receipts.append(max(receipts[-1], observed))
-    for row in chronological(events):
+    for row in events if ordered else chronological(events):
         session = row['session']
         when = row['event_ms']
         payload = row['payload']
+        if row['kind'] == 'connection' and row['status'] in TRADE_RECOVERY_CONTROLS:
+            channel = payload.get('channel')
+            if row['origin'] != 'PUBLIC' or payload.get('symbol') != symbol or channel not in TRADE_CHANNELS:
+                continue
+            key = session, channel
+            if row['status'] == 'TRADE_RECOVERY_PENDING':
+                pending[key] = {'event_id': payload.get('event_id')}
+            elif row['status'] == 'CONTINUITY_BREAK':
+                if key in streams:
+                    intervals.append((*streams.pop(key), channel))
+                pending[key] = {'broken': True}
+            elif key in pending:
+                candidate = pending[key]
+                first = payload.get('first_valid_ms')
+                if (not candidate.get('broken') and candidate.get('receipt')
+                        and candidate['receipt'] == payload.get('evidence_receipt')
+                        and candidate['ack_ms'] == payload.get('ack_ms')
+                        and candidate['event_id'] == payload.get('event_id')
+                        and payload.get('new_generation') == session
+                        and payload.get('validation') == 'VERIFIED_DURABLE_MARKET_DATA'
+                        and type(first) is int and candidate['available_ms'] <= first <= row['received_ms']):
+                    streams[key] = [first, [first], [row['available_ms']]]
+                    pending.pop(key)
+            continue
         if row['kind'] == 'session':
+            if row['status'] != 'WATERMARK':
+                for key in [key for key in pending if key[0] == session]:
+                    pending.pop(key)
             for key in [key for key in streams if key[0] == session]:
                 if row['status'] == 'WATERMARK':
                     advance(streams[key], when - 3000, row['available_ms'])
                 else:
                     intervals.append((*streams.pop(key), key[1]))
             continue
-        if row.get('symbol') != symbol or row.get('channel') not in {'trades', 'trades-all'}:
+        if row.get('symbol') != symbol or row.get('channel') not in TRADE_CHANNELS:
             continue
         key = session, row['channel']
+        if key in pending:
+            candidate = pending[key]
+            if row['kind'] == 'subscription' and row['status'] == 'SUBSCRIBED':
+                candidate['ack_ms'] = row['received_ms']
+            elif row['kind'] == 'trade' and row['status'] == 'VERIFIED' and 'ack_ms' in candidate:
+                candidate.setdefault('receipt', row.get('receipt'))
+                candidate.setdefault('available_ms', row['available_ms'])
+            elif row['kind'] == 'trade' and row['status'] not in {'VERIFIED', 'DUPLICATE'}:
+                candidate['broken'] = True
+            continue
         if row['kind'] == 'subscription' and key not in streams:
             if row['origin'] in ('PUBLIC', 'SYNTHETIC'):
                 streams[key] = [when, [when], [row['available_ms']]]
@@ -52,8 +92,9 @@ def coverage(events, symbol):
 
 def evidence_at(events, symbol, start_ms, end_ms, *, cut_ms):
     selected = [row for row in events if row['available_ms'] <= cut_ms]
-    return next((channel for begin, ends, _, channel in coverage(selected, symbol)
-                 if begin <= start_ms and ends[-1] >= end_ms), None)
+    channels = {channel for begin, ends, _, channel in coverage(selected, symbol)
+                if begin <= start_ms and ends[-1] >= end_ms}
+    return next((channel for channel in ('trades-all', 'trades') if channel in channels), None)
 
 
 def aggregate(events, symbol, start_ms, end_ms, seconds, *, as_of_ms):
@@ -74,27 +115,28 @@ def aggregate(events, symbol, start_ms, end_ms, seconds, *, as_of_ms):
         if row['status'] in VERIFIED:
             by_bucket[bucket].append(row)
         elif row['status'] != 'DUPLICATE':
-            rejected.add(bucket)
+            rejected.add((bucket, row['channel']))
     result = []
     for left in range(start_ms, end_ms, width):
         right = left + width
         rows = by_bucket[left]
-        covering = [span for span in spans if span[0] <= left and span[1][-1] >= right]
+        covering = min((span for span in spans if span[0] <= left and span[1][-1] >= right),
+                       key=lambda span: span[3] != 'trades-all', default=None)
         if right > as_of_ms:
             status = 'BAR_PARTIAL'
-        elif left in rejected or not covering:
+        elif not covering or (left, covering[3]) in rejected:
             status = 'DATA_GAP'
         else:
             status = 'VERIFIED' if rows else 'NO_TRADE'
-        selected = [row for row in rows if covering and row['channel'] == covering[0][3]]
-        trade_status = ('AGGREGATED_TRADES' if covering[0][3] == 'trades' else 'TRADES_ALL') if covering else None
+        selected = [row for row in rows if covering and row['channel'] == covering[3]]
+        trade_status = ('AGGREGATED_TRADES' if covering[3] == 'trades' else 'TRADES_ALL') if covering else None
         if rows and not selected and status == 'VERIFIED':
             status = 'DATA_GAP'
         values = [row['payload'] for row in selected] if status == 'VERIFIED' else []
         prices = [Decimal(item['price']) for item in values]
         buy = sum(Decimal(item['quote']) for item in values if item['side'] == 'buy')
         sell = sum(Decimal(item['quote']) for item in values if item['side'] == 'sell')
-        proof = covering[0][2][bisect_left(covering[0][1], right)] if covering else None
+        proof = covering[2][bisect_left(covering[1], right)] if covering else None
         result.append({'symbol': symbol, 'seconds': seconds, 'start_ms': left, 'end_ms': right,
                        'status': status, 'trade_source': trade_status,
                        'available_ms': max(right, proof) if proof is not None else None,

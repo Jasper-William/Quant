@@ -7,7 +7,7 @@ import json
 import zlib
 
 from ...quant.micro.okx import decimal, identity
-from .feed import AUX_DEPTH, BUSINESS, MARKET_CONTROLS, PUBLIC, subscriptions, venue_code
+from .feed import AUXILIARY_DEPTH, AUX_DEPTH, BUSINESS, MARKET_CONTROLS, PUBLIC, subscriptions, venue_code
 
 TRADE_CHANNELS = {'trades-all', 'trades'}
 BOOK_CHANNELS = {'books', 'books5', 'bbo-tbt'}
@@ -106,7 +106,7 @@ class Book:
 
 class Normalizer:
     """Book state belongs to one session and one rule receipt."""
-    def __init__(self, rules, *, max_lag_ms=3000, recovery=None):
+    def __init__(self, rules, *, max_lag_ms=3000, recovery=None, independent_trade_channels=False):
         self.rules = rules
         self.max_lag_ms = max_lag_ms
         self.books = {}
@@ -114,6 +114,7 @@ class Normalizer:
         self.trade_time = {}
         self.subscribed = set()
         self.recovery = recovery
+        self.independent_trade_channels = independent_trade_channels
 
     def parse(self, frame):
         digest = sha256(frame.raw).hexdigest()
@@ -166,7 +167,7 @@ class Normalizer:
                 status = 'PIT_UNPROVEN'
             event = {**item, 'event_ms': when, 'status': status}
             if channel in TRADE_CHANNELS:
-                event.update(kind='trade', payload=self.trade(frame, symbol, row, rule, when))
+                event.update(kind='trade', payload=self.trade(frame, symbol, channel, row, rule, when))
                 event['status'] = event['payload'].pop('error', status)
             elif channel in BOOK_CHANNELS:
                 stream = (frame.session, key, item['rule_sha'])
@@ -190,9 +191,9 @@ class Normalizer:
                               else 'AWAITING_INCREMENT' if payload else 'GAP' if state=='BOOK_GAP'
                               else state}
                 if channel in AUX_DEPTH and payload:
-                    annotation = {'actual_channel': channel, 'current_book_state': 'DEGRADED_DEPTH',
+                    annotation = {'actual_channel': channel, 'current_book_state': AUXILIARY_DEPTH,
                                   'executable': False}
-                    state = 'DEGRADED_DEPTH'
+                    state = AUXILIARY_DEPTH
                 event.update(kind='book', status=state, payload=(payload or {}) | annotation)
             else:
                 event.update(kind='public_metric', payload=row)
@@ -206,11 +207,11 @@ class Normalizer:
         self.books = {key: book for key, book in self.books.items() if key[0] != session}
         self.trade_time = {key: value for key, value in self.trade_time.items() if key[0] != session}
 
-    def trade(self, frame, symbol, row, rule, when):
+    def trade(self, frame, symbol, channel, row, rule, when):
         identifier = str(row['tradeId'])
         if not identifier.isascii() or not identifier.isdigit() or not 1 <= len(identifier) <= 24:
             raise ValueError('invalid trade id')
-        key = (symbol, identifier)
+        key = (symbol, channel, identifier) if self.independent_trade_channels else (symbol, identifier)
         if key in self.seen:
             return {'trade_id': identifier, 'error': 'DUPLICATE'}
         self.seen[key] = None

@@ -1,6 +1,7 @@
 """Bounded foreground capture, immutable UTC segments, and cooperative stop."""
 import asyncio
 from collections import Counter
+from dataclasses import asdict
 from functools import partial
 import json
 from pathlib import Path
@@ -15,12 +16,19 @@ from .capture_policy import (MANIFEST_MAX_BYTES, MAX_READER_BATCHES, ORDINARY_SE
 from .events import Normalizer
 from .feed import (FORMAL_CHANNELS, PUBLIC_CHANNELS, TRADE, CaptureSettings, CaptureWriteFailure, Recovery,
                    StreamFault, capture, connect, utc_ms)
+from .formal_binding import verify_capture_plan
 from .store import CaptureBudget, Stage2CaptureBudget, canonical, checksum, read
 
 GAPS = {'DISCONNECTED','INGEST_OVERFLOW','CONTINUITY_BREAK','BOOK_GAP','STALE','CLOCK_SKEW','INVALID_FRAME','OUT_OF_ORDER',
         'SUBSCRIPTION_ERROR'}
 DATA = {'VERIFIED','PARTIAL','DEGRADED_DEPTH','AUXILIARY_DEPTH','BOOK_GAP','STALE','CLOCK_SKEW',
         'PIT_UNPROVEN','OUT_OF_ORDER'}
+
+
+def capture_profile(settings, limits, products, channels, segment_seconds):
+    return {'capture':asdict(settings), 'limits':asdict(limits), 'products':sorted(set(products)),
+            'channels':sorted(set(channels)), 'segment_seconds':segment_seconds,
+            'reader_max_batches':MAX_READER_BATCHES}
 
 
 def locations(store, *, create=False):
@@ -192,7 +200,13 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
                                 max_files=limits.max_files, max_reader_batches=MAX_READER_BATCHES,
                                 seal_reserve_files=budget.seal_files,
                                 seal_reserve_bytes=budget.seal_bytes, drain_reserve_bytes=budget.DRAIN_BYTES)
-    ident = seal(directory / (tag+'.start.json'),plan)
+    start_path = directory / (tag+'.start.json')
+    bound = formal and 'protocol_binding' in provenance
+    if bound:
+        verify_capture_plan(plan,provenance,capture_profile(cfg,limits,products,channels,segment_seconds))
+    ident = seal(start_path,plan)
+    if bound and verified(start_path) != {'sha256':ident,'body':plan}:
+        raise ValueError('MM03_SESSION_SEAL_MISMATCH')
     signal = directory / (tag+'.stop.json')
     recovery = Recovery()
     if not stage2:

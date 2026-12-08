@@ -143,6 +143,8 @@ class Normalizer:
             raise ValueError('unsupported event source')
         symbol, channel = key
         rule = self.rules.get(symbol)
+        if rule and rule.receipt_ms > frame.received_ms:
+            rule = None
         item = {**common, 'symbol': symbol, 'channel': channel,
                 'rule_sha': rule.digest if rule else None}
         if raw.get('event') == 'subscribe':
@@ -163,7 +165,7 @@ class Normalizer:
                 status = 'STALE'
             elif (frame.session, key) not in self.subscribed:
                 status = 'PARTIAL'
-            if not rule or rule.receipt_ms > frame.received_ms:
+            if not rule:
                 status = 'PIT_UNPROVEN'
             event = {**item, 'event_ms': when, 'status': status}
             if channel in TRADE_CHANNELS:

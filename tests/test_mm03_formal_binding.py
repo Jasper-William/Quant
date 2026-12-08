@@ -206,12 +206,14 @@ def test_late_rule_receipt_preserves_unknown_earlier_market_rows(protocol,monkey
             channels=FORMAL_CHANNELS,limits=STAGE2_SESSION,cfg=cfg,provenance=provenance,
             clock=iter((T,T+7_200_000)).__next__,capture_run=collector)
     assert result['status']=='PARTIAL'
+    assert store.verify(frame_counts=True)['frame_counts']=={'public_frames':3}
     observations = {}
     for _, receipt in store.receipts():
         for event in silver_rows(read(store.folder('silver'),'.parquet',receipt['silver'])):
             if event['kind']=='trade':
-                observations[event['event_ms']] = event['status']
-    assert observations=={T+1500:'PIT_UNPROVEN',T+2200:'VERIFIED'}
+                observations[event['event_ms']] = event['status'],event.get('rule_sha')
+    available = result['capture']['recovered_rule_receipts'][SYM]
+    assert observations=={T+1500:('PIT_UNPROVEN',None),T+2200:('VERIFIED',available)}
 
 
 def test_public_feed_retries_after_recording_formal_recovery_timeout():

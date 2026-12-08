@@ -164,7 +164,13 @@ def audit_capture(store, session_id, audit, *, clock_after):
                   and (proof['recovered'].get(gap['event_id']) != gap['evidence_receipt']
                        or (gap['evidence_receipt'], gap['symbol'], gap['channel']) not in proof['verified'])]
     written_frames = sum(receipt['frames'] for _, receipt in receipts)
+    received_frames = capture.get('received_frames')
+    public_frames = checks['frame_counts'].get('public_frames', 0)
+    accounted_public = public_frames + capture.get('auxiliary_shed_count', 0) + capture.get('unadmitted_frames', 0)
+    unaccounted_public = None if received_frames is None else received_frames-accounted_public
     checks.update(file_count=len(files), bytes=byte_count, out_of_bounds_rows=integrity['out_of_bounds_rows'],
+                  received_public_frames=received_frames, durable_public_frames=public_frames,
+                  unaccounted_public_frames=unaccounted_public,
                   unproved_recoveries=bad_proofs, segment_frames=sum(segment['frames'] for segment in segments),
                   receipt_frames=written_frames, missing_segment_receipts=sorted(stored_keys-set(segment_receipts)),
                   repeated_segment_receipts=len(segment_receipts)-len(set(segment_receipts)))
@@ -179,6 +185,7 @@ def audit_capture(store, session_id, audit, *, clock_after):
         'provider_denials', 'storage_stop_reason', 'user_stopped', 'limit_reached', 'feed_failed',
         'admission_drain_timeout', 'unwritten_storage_frames', 'unadmitted_frames'))
     raw_complete = (not early_stop and status == 'PASS' and len(segments) == 60
+                    and unaccounted_public in (None, 0)
                     and session['finished_ms'] >= end and end-start == STAGE2_SESSION.seconds*1000
                     and capture.get('elapsed_monotonic_seconds', 0) >= STAGE2_SESSION.seconds
                     and all(row['subscription_acks'] and row['valid_rows'] for row in channel_metrics.values()))
@@ -214,7 +221,8 @@ def audit_capture(store, session_id, audit, *, clock_after):
                  f"计划窗口 {summary['utc_start']} 至 {summary['utc_end_exclusive']}（右端排除）。",
                  f"记录的单调时钟时长 {summary['runner_seconds']} 秒，分段 {len(segments)} 个。", '']
         if mode == 'formal':
-            lines += [f"收到 {capture.get('received_frames')} 帧，已持久化 {written_frames} 帧（含控制记录）。",
+            lines += [f"收到 {received_frames} 个公共帧，落盘 {public_frames} 个公共帧，未对账 {unaccounted_public} 个。",
+                      f"含控制记录落盘 {written_frames} 帧。",
                       f"文件 {len(files):,} 个，原始目录 {byte_count:,} 字节。",
                       "网络线路策略 " + " / ".join(f"`{value}`" for value in route.values() if value) + "。"]
         else:

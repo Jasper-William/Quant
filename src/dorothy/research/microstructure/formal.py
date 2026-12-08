@@ -224,10 +224,19 @@ def mac_clock_environment():
                 power.terminate()
 
 
+def public_clock_calibration(rest, source, policy, anchor=None):
+    def wait_for_public_rate_limit():
+        rest.wait(max(0,rest.next_call-rest.clock()))
+
+    # Keep the public TLS session open across samples. Exclude local throttling from RTT.
+    with rest:
+        return calibrate(rest,source,policy,anchor,before_sample=wait_for_public_rate_limit)
+
+
 async def monitor_calibration(rest, session_clock):
     while True:
         await asyncio.sleep(session_clock.policy.recalibrate_seconds)
-        recent = await asyncio.to_thread(calibrate,rest,session_clock.source,
+        recent = await asyncio.to_thread(public_clock_calibration,rest,session_clock.source,
                                          session_clock.policy,session_clock)
         session_clock.update(recent)
 
@@ -340,7 +349,7 @@ def main(argv=None):
             if args.retry_01:
                 source = ClockSource()
                 policy = ClockPolicy(max_error_ms=args.clock_guard_ms)
-                clock = calibrate(rest,source,policy)
+                clock = public_clock_calibration(rest,source,policy)
                 try:
                     session_clock = CaptureClock(source,policy,clock)
                     if errors or set(rules) != STAGE2_PRODUCTS:

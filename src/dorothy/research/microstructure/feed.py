@@ -682,7 +682,7 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                 await asyncio.sleep(min(.25,max(0,remaining)))
         finally:
             if capture_clock is not None:
-                counters['admission_closed_clock'] = asdict(capture_clock.sample())
+                counters['admission_closed_clock'] = asdict(capture_clock.sample(poll=True))
             stop.set()
             try:
                 await asyncio.wait_for(asyncio.gather(*workers, return_exceptions=True), cfg.drain_seconds)

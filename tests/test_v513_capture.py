@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from io import BytesIO
 import json
+from threading import Event
 from time import monotonic, sleep
 
 import polars as pl
@@ -16,7 +17,7 @@ from dorothy.quant.micro.network import Network
 from dorothy.research.microstructure.bars import aggregate, evidence_at
 from dorothy.research.microstructure.capture_session import inspect_session, run_capture
 from dorothy.research.microstructure.events import Normalizer
-from dorothy.research.microstructure.feed import BUSINESS, CaptureSettings
+from dorothy.research.microstructure.feed import BUSINESS, CaptureSettings, capture
 from dorothy.research.microstructure.research import analytical_events
 from dorothy.research.microstructure.store import canonical, silver_rows, SILVER
 from dorothy.research.microstructure.ws_compat import ResetSafeClientConnection
@@ -134,9 +135,10 @@ def test_live_transport_resubscribes_after_durable_trade_break(storage, recovery
     start = monotonic()
     generations = []
     teardowns = []
+    evidence_written = Event()
 
     def clock():
-        return T + int((monotonic() - start) * 1000)
+        return T+10_000 if evidence_written.is_set() else T+int((monotonic()-start)*1000)
 
     class LiveSocket(Socket):
         async def send(self, value):
@@ -167,10 +169,24 @@ def test_live_transport_resubscribes_after_durable_trade_break(storage, recovery
         finally:
             teardowns.append(generation)
 
+    async def capture_until_durable_proof(consume, **options):
+        target = 'FEED_RECOVERED' if recovery_data else 'TRANSPORT_PONG'
+
+        def write(frames):
+            result = consume(frames)
+            if any(frame.session.endswith(':trade:1') and
+                   json.loads(frame.raw).get('capture_status')==target for frame in frames):
+                evidence_written.set()
+            return result
+
+        return await asyncio.wait_for(capture(write, **options), 8)
+
     with store.writer():
         result = run_capture(store, rules={SYM:rule}, errors={}, network=Network(), products=(SYM,),
-            channels=('trades-all',), seconds=.7, segment_seconds=.25, clock=clock, connector=connect,
+            channels=('trades-all',), seconds=10, segment_seconds=.25, clock=clock, connector=connect,
+            capture_run=capture_until_durable_proof,
             cfg=CaptureSettings(idle_seconds=.03, pong_seconds=.08, poll_seconds=.005, flush_seconds=.01))
+    assert evidence_written.is_set()
     gap, = result['capture']['recovery_gaps']
     assert generations == [BUSINESS, BUSINESS] and teardowns == [0, 1]
     assert not result['capture'].get('preferred_failed')

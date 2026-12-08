@@ -348,3 +348,79 @@ def test_retry_seals_and_independently_verifies_audit_artifacts(swaps,protocol,m
     assert (audit/'WRITER_RECEIPTS.jsonl').read_text().count('\n')==1
     with pytest.raises(ValueError, match='immutable'):
         seal(audit/'SESSION_MANIFEST.json',{})
+
+
+def test_public_clock_reuses_connection_and_excludes_local_throttle():
+    from dorothy.research.microstructure.formal import public_clock_calibration
+
+    time = SimulatedTime()
+
+    class PublicTime:
+        connected = 0
+        next_call = 0
+        requests = 0
+
+        def __enter__(self):
+            self.connected += 1
+            return self
+
+        def __exit__(self,*_):
+            pass
+
+        def clock(self):
+            return time.tick/(1000*NS_MS)
+
+        def wait(self, seconds):
+            time.step(round(seconds*1000))
+
+        def get(self,*_):
+            assert self.connected==1 and self.clock()>=self.next_call
+            self.requests += 1
+            self.next_call = self.clock()+.5
+            server = time.wall//NS_MS+110
+            time.step(20)
+            return SimpleNamespace(rows=[{'ts':str(server)}])
+
+    rest = PublicTime()
+    record = public_clock_calibration(rest,time.source,ClockPolicy())
+    assert rest.connected==1 and rest.requests==5 and time.tick==2_020*NS_MS
+    assert record['status']=='TRUSTED' and record['offset_ms']==100
+    assert all(sample['rtt_ms']==20 for sample in record['samples'])
+
+
+def test_high_uncertainty_is_distinct_from_unstable_or_biased_wall_clock():
+    time = SimulatedTime()
+    result = time.calibrate([(1200,150)]*5)
+    assert result['status']=='CLOCK_CALIBRATION_UNAVAILABLE'
+    assert result['reason']=='UNCERTAINTY_EXCEEDS_POLICY'
+    assert result['wall_offset_ms']==150 and result['spread_ms']==0
+    assert result['uncertainty_ms']==601
+
+
+def test_poll_gap_across_deadline_cannot_pass_as_continuous_capture():
+    from contextlib import asynccontextmanager
+    from dorothy.research.microstructure.feed import capture
+
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    clock.start()
+    clock.started = replace(clock.started,monotonic_ns=clock.started.monotonic_ns-7_198_000*NS_MS)
+
+    @asynccontextmanager
+    async def offline(_):
+        raise ConnectionResetError
+        yield
+
+    def process_pause():
+        time.step(4000)
+        return False
+
+    async def collect():
+        return await asyncio.wait_for(capture(lambda _:None,seconds=7200,continuous=True,
+            connector=offline,receipt_id='pause',products=STAGE2_PRODUCTS,channels=FORMAL_CHANNELS,
+            utc_deadline_ms=clock.utc_ms(clock.started)+7_200_000,limits=STAGE2_SESSION,
+            storage_guard=lambda:None,should_stop=process_pause,capture_clock=clock),3)
+
+    result = asyncio.run(collect())
+    assert result['admission_closed_clock']['monotonic_ns']-clock.started.monotonic_ns > 7_200_000*NS_MS
+    assert clock.safety_stop and clock.status=='MONOTONIC_CLOCK_DISCONTINUITY'

@@ -128,7 +128,8 @@ def test_trade_generation_restores_durable_data_without_resetting_grid(storage, 
 
 
 @pytest.mark.parametrize('recovery_data', [True, False])
-def test_live_transport_resubscribes_after_durable_stale_trade(storage, recovery_data):
+@pytest.mark.parametrize('trade_status', ['STALE', 'CLOCK_SKEW', 'OUT_OF_ORDER'])
+def test_live_transport_resubscribes_after_durable_trade_break(storage, recovery_data, trade_status):
     store, rule = storage
     start = monotonic()
     generations = []
@@ -152,7 +153,13 @@ def test_live_transport_resubscribes_after_durable_stale_trade(storage, recovery
         def frames(args):
             assert args == [{'channel': 'trades-all', 'instId': SYM}]
             if generation == 0:
-                return [*ack(args), trade(-4000, 1).raw, trade(clock() - T, 2).raw]
+                if trade_status == 'STALE':
+                    samples = [trade(-4000, 1), trade(clock()-T, 2)]
+                elif trade_status == 'CLOCK_SKEW':
+                    samples = [trade(clock()-T, 1), trade(clock()-T+4000, 2)]
+                else:
+                    samples = [trade(clock()-T, 1), trade(-100, 2)]
+                return [*ack(args), *(sample.raw for sample in samples)]
             return [*ack(args), *([trade(clock() - T, 3).raw] if recovery_data else [])]
 
         try:
@@ -168,11 +175,11 @@ def test_live_transport_resubscribes_after_durable_stale_trade(storage, recovery
     assert generations == [BUSINESS, BUSINESS] and teardowns == [0, 1]
     assert not result['capture'].get('preferred_failed')
     assert gap['trigger_reason'] == 'TRADE_CONTINUITY_BREAK'
-    assert gap['continuity_evidence']['trade_status'] == 'STALE'
+    assert gap['continuity_evidence']['trade_status'] == trade_status
     rows = list(store.events())
-    stale, = [row for row in rows if row['status'] == 'STALE']
-    assert gap['continuity_evidence']['receipt'] == stale['receipt']
-    assert gap['gap_start_ms'] == stale['event_ms']
+    rejected, = [row for row in rows if row['status'] == trade_status]
+    assert gap['continuity_evidence']['receipt'] == rejected['receipt']
+    assert gap['gap_start_ms'] <= rejected['received_ms']
     assert any(row['status'] == 'VERIFIED' and row['session'] == gap['old_generation'] for row in rows)
     assert any(row['status'] == 'FEED_SUPERVISOR' for row in rows)
     selected = analytical_events(store, start=T, end=clock())
@@ -240,11 +247,12 @@ def test_queue_pressure_and_overflow_are_sealed_in_session_ledger(storage, monke
     assert sum(row['status'] == 'VENUE_NOTICE' for row in store.events()) == 16
 
 
-def test_auxiliary_depth_compatibility_is_scoped_to_auxiliary_channels(storage):
+@pytest.mark.parametrize('channel', ['books5', 'bbo-tbt'])
+def test_auxiliary_depth_compatibility_is_scoped_to_auxiliary_channels(storage, channel):
     store, rule = storage
     normalizer = Normalizer({SYM:rule})
-    normalizer.parse(msg('books5',0))
-    new = replace(quote(1,1),raw=quote(1,1).raw.replace(b'"books"',b'"books5"'))
+    normalizer.parse(msg(channel,0))
+    new = replace(quote(1,1),raw=quote(1,1).raw.replace(b'books',channel.encode()))
     current, = normalizer.parse(new)
     assert current['status']=='AUXILIARY_DEPTH' and current['payload']['executable'] is False
     legacy = current | {'status':'DEGRADED_DEPTH',

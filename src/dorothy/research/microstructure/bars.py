@@ -17,7 +17,7 @@ def chronological(events):
                                           v.get('receipt', ''), v.get('batch_order', 0)))
 
 
-def coverage(events, symbol):
+def coverage(events, symbol, *, ordered=False):
     streams = {}
     pending = {}
     intervals = []
@@ -27,7 +27,7 @@ def coverage(events, symbol):
         if until > endpoints[-1]:
             endpoints.append(until)
             receipts.append(max(receipts[-1], observed))
-    for row in chronological(events):
+    for row in events if ordered else chronological(events):
         session = row['session']
         when = row['event_ms']
         payload = row['payload']
@@ -92,8 +92,9 @@ def coverage(events, symbol):
 
 def evidence_at(events, symbol, start_ms, end_ms, *, cut_ms):
     selected = [row for row in events if row['available_ms'] <= cut_ms]
-    return next((channel for begin, ends, _, channel in coverage(selected, symbol)
-                 if begin <= start_ms and ends[-1] >= end_ms), None)
+    channels = {channel for begin, ends, _, channel in coverage(selected, symbol)
+                if begin <= start_ms and ends[-1] >= end_ms}
+    return next((channel for channel in ('trades-all', 'trades') if channel in channels), None)
 
 
 def aggregate(events, symbol, start_ms, end_ms, seconds, *, as_of_ms):
@@ -114,27 +115,28 @@ def aggregate(events, symbol, start_ms, end_ms, seconds, *, as_of_ms):
         if row['status'] in VERIFIED:
             by_bucket[bucket].append(row)
         elif row['status'] != 'DUPLICATE':
-            rejected.add(bucket)
+            rejected.add((bucket, row['channel']))
     result = []
     for left in range(start_ms, end_ms, width):
         right = left + width
         rows = by_bucket[left]
-        covering = [span for span in spans if span[0] <= left and span[1][-1] >= right]
+        covering = min((span for span in spans if span[0] <= left and span[1][-1] >= right),
+                       key=lambda span: span[3] != 'trades-all', default=None)
         if right > as_of_ms:
             status = 'BAR_PARTIAL'
-        elif left in rejected or not covering:
+        elif not covering or (left, covering[3]) in rejected:
             status = 'DATA_GAP'
         else:
             status = 'VERIFIED' if rows else 'NO_TRADE'
-        selected = [row for row in rows if covering and row['channel'] == covering[0][3]]
-        trade_status = ('AGGREGATED_TRADES' if covering[0][3] == 'trades' else 'TRADES_ALL') if covering else None
+        selected = [row for row in rows if covering and row['channel'] == covering[3]]
+        trade_status = ('AGGREGATED_TRADES' if covering[3] == 'trades' else 'TRADES_ALL') if covering else None
         if rows and not selected and status == 'VERIFIED':
             status = 'DATA_GAP'
         values = [row['payload'] for row in selected] if status == 'VERIFIED' else []
         prices = [Decimal(item['price']) for item in values]
         buy = sum(Decimal(item['quote']) for item in values if item['side'] == 'buy')
         sell = sum(Decimal(item['quote']) for item in values if item['side'] == 'sell')
-        proof = covering[0][2][bisect_left(covering[0][1], right)] if covering else None
+        proof = covering[2][bisect_left(covering[1], right)] if covering else None
         result.append({'symbol': symbol, 'seconds': seconds, 'start_ms': left, 'end_ms': right,
                        'status': status, 'trade_source': trade_status,
                        'available_ms': max(right, proof) if proof is not None else None,

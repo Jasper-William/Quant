@@ -17,7 +17,7 @@ from ...quant.micro.capital_policy import summary as policy_summary
 from ...quant.micro.network import NetworkFailure, load_network
 from .analytics import CANDIDATES
 from .bars import INTERVALS, compare_native
-from .capture_policy import ORDINARY_SESSION, STAGE2_SESSION
+from .capture_policy import MAX_READER_BATCHES, ORDINARY_SESSION, STAGE2_SESSION
 from .events import Normalizer
 from .feed import PUBLIC_CHANNELS, TRADE, CaptureSettings, MarketREST, Recovery, capture, connect, probe_websocket, utc_ms
 from .paper import ACCOUNTS, Order, Paper, capital, maker, taker
@@ -239,6 +239,7 @@ def dispatch(args):
                 'phase2_seconds':STAGE2_SESSION.seconds, 'ordinary_max_seconds':ORDINARY_SESSION.seconds,
                 'directory_max_bytes':STAGE2_SESSION.bytes, 'disk_min_free_bytes':STAGE2_SESSION.free_bytes,
                 'directory_max_files':STAGE2_SESSION.max_files, 'ordinary_max_files':ORDINARY_SESSION.max_files,
+                'reader_max_batches':MAX_READER_BATCHES,
                 'disk_free_bytes':free, 'disk_free_satisfies_floor':free>=STAGE2_SESSION.free_bytes,
                 'paper_started':False, 'safety':SAFETY}
     if mode in {'status', 'report'}:

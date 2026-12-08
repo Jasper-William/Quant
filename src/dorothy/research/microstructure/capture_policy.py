@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 GIB = 1024**3
 MANIFEST_MAX_BYTES = 8 * 1024**2
+MAX_READER_BATCHES = 120_000
 
 
 @dataclass(frozen=True)
@@ -17,8 +18,8 @@ class SessionLimits:
 
 
 ORDINARY_SESSION = SessionLimits('ordinary', 1800, 1_800_000, 2 * GIB, GIB, 100_000)
-# Measured p95 of 34.55 files/s for full two-minute segments, plus 15% and rounding.
-STAGE2_SESSION = SessionLimits('v513-stage2', 7200, 7_200_000, 10_000_000_000, 15 * GIB, 290_000)
+# Two hours at the measured 37.10 files/s peak, plus sealing and at least 20%.
+STAGE2_SESSION = SessionLimits('v513-stage2', 7200, 7_200_000, 10_000_000_000, 15 * GIB, 330_000)
 STAGE2_PRODUCTS = frozenset({'BTC-USDT-SWAP', 'ETH-USDT-SWAP'})
 STAGE2_SEGMENT_SECONDS = 120
 

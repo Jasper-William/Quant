@@ -9,7 +9,8 @@ import ssl
 
 from ...quant.micro.okx import ENDPOINTS, PRODUCTS, PublicOKX, identity
 from ...quant.micro.network import Network, network_code
-from .capture_policy import ORDINARY_SESSION, STAGE2_SESSION, StorageSafetyStop
+from .capture_policy import (ORDINARY_SESSION, STAGE2_PRODUCTS, STAGE2_SEGMENT_SECONDS,
+                             STAGE2_SESSION, StorageSafetyStop)
 from .capture_queue import CaptureQueue, Latency
 
 PUBLIC = 'wss://ws.okx.com/ws/v5/public'
@@ -17,6 +18,8 @@ BUSINESS = 'wss://ws.okx.com/ws/v5/business'
 PUBLIC_CHANNELS = ('books', 'books5', 'bbo-tbt', 'open-interest', 'funding-rate')
 MAX_FRAME = 500_000
 TRADE = 'trades-all'
+AGGREGATED_TRADE = 'trades'
+FORMAL_CHANNELS = frozenset((*PUBLIC_CHANNELS, TRADE, AGGREGATED_TRADE))
 AUX_DEPTH = {'books5', 'bbo-tbt'}
 AUXILIARY_DEPTH = 'AUXILIARY_DEPTH'
 MARKET_CONTROLS = frozenset({'DISCONNECTED', 'INGEST_OVERFLOW', 'STREAM_END', 'INVALID_FRAME',
@@ -218,7 +221,7 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                   receipt_id, max_frames=50_000, proxy_mode='disabled', recovery=None,
                   products=PRODUCTS, channels=(*PUBLIC_CHANNELS, TRADE),
                   settings=None, should_stop=None, continuous=False, utc_deadline_ms=None,
-                  limits=ORDINARY_SESSION, storage_guard=None):
+                  limits=ORDINARY_SESSION, storage_guard=None, segment_metrics=None):
     """One capture lifecycle. File rotation never reconnects sockets."""
     if limits is STAGE2_SESSION:
         if not continuous or seconds != limits.seconds or storage_guard is None or utc_deadline_ms is None:
@@ -229,7 +232,10 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
     frame_cap = limits.frames if continuous else 50_000
     if not 0 < seconds <= maximum or not 1 <= max_frames <= frame_cap:
         raise ValueError('capture must be bounded')
-    if not channels or not set(channels) <= {*PUBLIC_CHANNELS, TRADE}:
+    formal = limits is STAGE2_SESSION and set(channels or ()) == FORMAL_CHANNELS
+    if formal and set(products) != STAGE2_PRODUCTS:
+        raise ValueError('formal capture requires the two registered swaps')
+    if not channels or (not formal and not set(channels) <= {*PUBLIC_CHANNELS, TRADE}):
         raise ValueError('unsupported capture channel')
     cfg = settings or CaptureSettings()
     track_durable_progress = recovery is not None
@@ -258,17 +264,38 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
     def expired():
         return loop.time() >= deadline or utc_expired()
 
+    def segment_at(received):
+        if segment_metrics is None:
+            return None
+        elapsed = received - (utc_deadline_ms - limits.seconds * 1000)
+        if not 0 <= elapsed < limits.seconds * 1000:
+            return None
+        slot = elapsed // (STAGE2_SEGMENT_SECONDS * 1000)
+        metrics = segment_metrics.get(slot)
+        if metrics is None:
+            metrics = {'open_gaps':sum(gap['gap_classification'] == 'OPEN' for gap in gaps.values())}
+            segment_metrics[slot] = metrics
+        return metrics
+
     async def emit(url, session, raw, *, received=None, control=False, auxiliary=None):
         nonlocal ordinal, pending_admissions
         received = clock() if received is None else received
         if utc_expired(received):
             return
         ordinal += 1
-        if queue.pressured():
+        pressured, full = queue.pressured(), queue.full(len(raw))
+        metrics = segment_at(received)
+        if metrics is not None:
+            metrics['received_frames'] = metrics.get('received_frames', 0) + (not control)
+            metrics['backpressure'] = metrics.get('backpressure', 0) + pressured
+            metrics['overflow'] = metrics.get('overflow', 0) + (full and not control)
+        if pressured:
             counters['backpressure'] += 1
-        if queue.full(len(raw)) and not control:
+        if full and not control:
             counters['overflow'] += 1
-        if auxiliary and (queue.pressured() or queue.full(len(raw))):
+        if auxiliary and (pressured or full):
+            if metrics is not None:
+                metrics['auxiliary_shed'] = metrics.get('auxiliary_shed', 0) + 1
             counters['auxiliary_shed_count'] += 1
             symbol, channel = auxiliary
             item = shed.setdefault((session, symbol, channel), {
@@ -283,6 +310,9 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
         pending_admissions += 1
         try:
             await queue.put(frame)
+            if metrics is not None:
+                metrics['queue_peak'] = max(metrics.get('queue_peak', 0), len(queue.items))
+                metrics['queue_peak_bytes'] = max(metrics.get('queue_peak_bytes', 0), queue.bytes)
         except asyncio.CancelledError:
             if not control:
                 counters['unadmitted_frames'] += 1
@@ -292,7 +322,13 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
 
     async def log(url, session, status, **fields):
         payload = {'capture_status': status, 'proxy_mode': proxy_mode, **fields}
-        await emit(url, session, json.dumps(payload, separators=(',', ':')).encode(), control=True)
+        received = clock()
+        metrics = segment_at(received)
+        if metrics is not None and status in ('DISCONNECTED', 'FEED_SUPERVISOR', 'FEED_RECOVERED'):
+            metrics[status] = metrics.get(status, 0) + 1
+            open_now = sum(gap['gap_classification'] == 'OPEN' for gap in gaps.values())
+            metrics['open_gaps'] = open_now - (status == 'FEED_RECOVERED')
+        await emit(url, session, json.dumps(payload, separators=(',', ':')).encode(), received=received, control=True)
 
     async def run_socket(url, session, expected, attempt, prior_failure, open_gaps):
         from websockets.exceptions import ConnectionClosed
@@ -310,7 +346,8 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                 link_ms = clock()
                 for key in sorted(expected_keys):
                     gap = open_gaps.get(key[0])
-                    if gap and gap['trigger_reason'] == 'TRADE_CONTINUITY_BREAK':
+                    if gap and (gap['trigger_reason'] == 'TRADE_CONTINUITY_BREAK'
+                                or (formal and key[1] in (TRADE, AGGREGATED_TRADE))):
                         await log(url, session, 'TRADE_RECOVERY_PENDING', symbol=key[0],
                                   channel=key[1], event_id=gap['event_id'])
                 await log(url, session, 'SUBSCRIBING', subscriptions=expected, requested_ms=clock(),
@@ -450,14 +487,18 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
     async def worker(role):
         nonlocal gap_counter
         from websockets.exceptions import WebSocketException
-        url = PUBLIC if role == 'depth' else BUSINESS
-        assigned = tuple(item for item in channels if item != TRADE) if role == 'depth' else (TRADE,)
+        url = BUSINESS if role == 'trade' else PUBLIC
+        if role == 'depth':
+            assigned = tuple(channel for channel in channels if channel in PUBLIC_CHANNELS)
+        else:
+            assigned = (TRADE if role == 'trade' else AGGREGATED_TRADE,)
         prior_failure = prior_reason = None
         open_gaps = {}
         attempt = 0
         while not stop.is_set() and not expired():
             session = f'{receipt_id}:{role}:{attempt}'
-            if role == 'trade' and prior_reason not in (None, 'TRADE_CONTINUITY_BREAK') and url == BUSINESS:
+            if (role == 'trade' and not formal and url == BUSINESS
+                    and prior_reason not in (None, 'TRADE_CONTINUITY_BREAK')):
                 counters['preferred_failed'] = True
                 url, assigned = PUBLIC, ('trades',)
                 await log(url, session, 'FALLBACK_STARTED', fallback_from=TRADE, fallback_to='trades')
@@ -564,7 +605,9 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
 
     async with asyncio.TaskGroup() as group:
         writer_task = group.create_task(writer())
-        roles = [role for role, selected in (('depth', set(channels)-{TRADE}), ('trade', TRADE in channels)) if selected]
+        roles = [role for role, selected in (
+            ('depth', set(channels).intersection(PUBLIC_CHANNELS)), ('trade', TRADE in channels),
+            ('aggregate_trade', formal)) if selected]
         workers = [group.create_task(worker(role)) for role in roles]
         try:
             while not stop.is_set() and not expired() and not all(task.done() for task in workers):
@@ -601,6 +644,8 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                     batch_latency=write_times.summary(), serialization_latency=serialization_times.summary(),
                     disk_write_latency=disk_times.summary(),
                     writer_frames_per_second=round(counters['written_frames']/max(loop.time()-started_at, .001), 2))
+    if segment_metrics is not None:
+        counters['received_frames'] = sum(segment.get('received_frames', 0) for segment in segment_metrics.values())
     return counters
 
 

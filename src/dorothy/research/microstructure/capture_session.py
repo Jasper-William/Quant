@@ -10,10 +10,10 @@ from uuid import uuid4
 from ...core import atomic_bytes
 from ...quant.micro.okx import PRODUCTS
 from ..forward.ledger import private_root
-from .capture_policy import (MANIFEST_MAX_BYTES, ORDINARY_SESSION, STAGE2_PRODUCTS,
+from .capture_policy import (MANIFEST_MAX_BYTES, MAX_READER_BATCHES, ORDINARY_SESSION, STAGE2_PRODUCTS,
                              STAGE2_SEGMENT_SECONDS, STAGE2_SESSION, StorageSafetyStop)
 from .events import Normalizer
-from .feed import (PUBLIC_CHANNELS, TRADE, CaptureSettings, CaptureWriteFailure, Recovery,
+from .feed import (FORMAL_CHANNELS, PUBLIC_CHANNELS, TRADE, CaptureSettings, CaptureWriteFailure, Recovery,
                    StreamFault, capture, connect, utc_ms)
 from .store import CaptureBudget, Stage2CaptureBudget, canonical, checksum, read
 
@@ -58,13 +58,15 @@ def verified(path):
 
 
 class Segments:
-    def __init__(self, store, directory, plan, normalizer, budget):
+    def __init__(self, store, directory, plan, normalizer, budget, observer=None):
         self.store, self.directory, self.plan = store, directory, plan
         self.normalizer, self.budget = normalizer, budget
         self.number = 0
         self.rows = []
         self.sealed = []
         self.committed_frames = 0
+        self.telemetry = {}
+        self.observer = observer
 
     def index(self, received):
         elapsed = received - self.plan['start_ms']
@@ -121,16 +123,28 @@ class Segments:
                 'receipts':[key for key,_ in self.rows], 'gaps':sum(quality[key] for key in GAPS),
                 'reconnects':quality['DISCONNECTED'],
                 'connections':sorted({connection for _,row in self.rows for connection in row['connection_ids']})}
+        if isinstance(self.budget, Stage2CaptureBudget):
+            body['storage'] = self.budget.diagnostic()
+        if 'provenance' in self.plan:
+            by_channel = Counter()
+            for _, receipt in self.rows:
+                by_channel.update(receipt.get('market_rows', {}))
+            body['market_rows'] = dict(by_channel)
+            body['writer_batches'] = len(self.rows)
+            metrics = self.telemetry.get(self.number)
+            body['ingest'] = dict(metrics) if metrics else {}
         path = self.directory / f"{self.plan['session_id']}.{self.number:04d}.json"
         digest = seal(path,body)
         self.sealed.append({'file':path.name, 'sha256':digest, 'status':status})
         self.number += 1
         self.rows = []
+        if self.observer:
+            self.observer(body, digest)
 
 
 def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, products=PRODUCTS,
                 channels=None, max_frames=None, cfg=None, capacity=None, connector=None,
-                clock=utc_ms, capture_run=capture, limits=ORDINARY_SESSION):
+                clock=utc_ms, capture_run=capture, limits=ORDINARY_SESSION, provenance=None, segment_observer=None):
     stage2 = limits is STAGE2_SESSION
     if stage2:
         if (seconds != limits.seconds or segment_seconds != STAGE2_SEGMENT_SECONDS
@@ -142,10 +156,14 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
             channels = (*PUBLIC_CHANNELS, TRADE)
     else:
         raise ValueError('unsupported capture limits')
+    formal = stage2 and set(channels) == FORMAL_CHANNELS
+    if formal != (provenance is not None):
+        raise ValueError('formal capture requires all seven channels and execution provenance')
     max_frames = limits.frames if max_frames is None else max_frames
     if (not 0 < seconds <= limits.seconds or not 0 < segment_seconds <= 120 or 1000*segment_seconds < 1
             or not products or not set(products) <= PRODUCTS or not channels
-            or not set(channels) <= {*PUBLIC_CHANNELS, TRADE} or not 1 <= max_frames <= limits.frames):
+            or (not formal and not set(channels) <= {*PUBLIC_CHANNELS, TRADE})
+            or not 1 <= max_frames <= limits.frames):
         raise ValueError('invalid bounded session')
     if not set(rules) <= set(products):
         raise ValueError('capture rules outside the product universe')
@@ -167,16 +185,20 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
         budget = Stage2CaptureBudget(store.root, plan['segments'])
         storage_guard = budget.stop_reason
         plan['profile'] = limits.name
-        plan['data_classification'] = ['PIPELINE_TEST','WARMUP_DATA']
+        plan['data_classification'] = ['FORMAL_RAW_CAPTURE'] if formal else ['PIPELINE_TEST','WARMUP_DATA']
+        if formal:
+            plan['provenance'] = provenance
         plan['resource'].update(storage_max_bytes=limits.bytes, free_space_min_bytes=limits.free_bytes,
-                                max_files=limits.max_files,
+                                max_files=limits.max_files, max_reader_batches=MAX_READER_BATCHES,
+                                seal_reserve_files=budget.seal_files,
                                 seal_reserve_bytes=budget.seal_bytes, drain_reserve_bytes=budget.DRAIN_BYTES)
     ident = seal(directory / (tag+'.start.json'),plan)
     signal = directory / (tag+'.stop.json')
     recovery = Recovery()
     if not stage2:
         budget = CaptureBudget(store.root, **({'capacity':capacity} if capacity is not None else {}))
-    segments = Segments(store,directory,plan,Normalizer(rules,recovery=recovery),budget)
+    normalizer = Normalizer(rules, recovery=recovery, independent_trade_channels=formal)
+    segments = Segments(store,directory,plan,normalizer,budget,observer=segment_observer)
     counters = {}
     outcome, reason = 'BLOCKED', 'MISSING_PRODUCT_RULES'
     try:
@@ -189,6 +211,7 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
                                   settings=cfg,should_stop=signal.exists,continuous=True,
                                   clock=clock,utc_deadline_ms=plan['deadline_ms'],
                                   limits=limits,storage_guard=storage_guard,
+                                  segment_metrics=segments.telemetry if formal else None,
                                   connector=connector or partial(connect,network=network)))
             if counters.get('storage_stop_reason'):
                 outcome = 'PARTIAL' if segments.committed_frames else 'BLOCKED'

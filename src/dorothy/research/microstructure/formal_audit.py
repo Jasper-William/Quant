@@ -8,23 +8,12 @@ from os.path import relpath
 from ...core import atomic_bytes
 from .bars import INTERVALS, VERIFIED, coverage
 from .capture_policy import MAX_READER_BATCHES, STAGE2_SESSION
-from .capture_session import inspect_session, seal, verified
+from .capture_session import inspect_session, seal
+from .export_inventory import seal_inventory
 from .feed import FORMAL_CHANNELS
 from .store import canonical, read, silver_rows
 
 ENGINEERING_MIN_COVERAGE_PERCENT = 95
-# This report lists up to 330,000 paths and hashes. It lives outside the
-# acquisition directory and uses a separate ceiling from capture manifests.
-INVENTORY_MAX_BYTES = 128 * 1024**2
-INVENTORY_NAME = 'ALETHEIA_V513_DATASET_INVENTORY.json'
-
-
-def seal_inventory(directory, body):
-    return seal(directory/INVENTORY_NAME, body, max_bytes=INVENTORY_MAX_BYTES)
-
-
-def verify_inventory(directory):
-    return verified(directory/INVENTORY_NAME, max_bytes=INVENTORY_MAX_BYTES)
 
 
 def utc(value):
@@ -138,7 +127,7 @@ def audit_capture(store, session_id, audit, *, clock_after):
     segments = session['segment_details']
     receipts = store.receipts()
     checks = store.verify(frame_counts=True)
-    seal(audit/'SESSION_MANIFEST.json', session)
+    original_sha = seal(audit/'SESSION_MANIFEST.json', session)
     proof = {'expected_receipts':{gap['evidence_receipt'] for gap in capture.get('recovery_gaps', [])
                                  if gap['gap_classification'] == 'CLOSED'},
              'verified':set(), 'recovered':{}}
@@ -207,6 +196,7 @@ def audit_capture(store, session_id, audit, *, clock_after):
     seal(audit/'EXECUTION_MANIFEST.json', summary | {'provenance':plan['provenance'], 'capture':capture,
                                                     'clock_postflight':clock_after})
     seal_inventory(audit, summary | {'files':files, 'integrity':checks,
+                   'original_capture_manifest_sha256':original_sha, 'capture_seal_sha256':session['manifest_sha256'],
                    'channel_metrics':channel_metrics, 'coverage':coverage_metrics})
     labels = {'formal': '正式原始采集', 'quality': '数据质量'}
     for mode, name in (('formal','ALETHEIA_V513_FORMAL_CAPTURE_REPORT.md'),
@@ -228,8 +218,8 @@ def audit_capture(store, session_id, audit, *, clock_after):
         atomic_bytes(audit/name, ('\n'.join(lines)+'\n').encode())
     evidence_path = relpath(store.root, audit)
     digests = [f"{file['sha256']}  {evidence_path}/{file['path']}" for file in files]
-    for path in sorted(audit.iterdir()):
+    for path in sorted(item for item in audit.rglob('*') if item.is_file()):
         with path.open('rb') as stream:
-            digests.append(f"{file_digest(stream, 'sha256').hexdigest()}  {path.name}")
+            digests.append(f"{file_digest(stream, 'sha256').hexdigest()}  {path.relative_to(audit).as_posix()}")
     atomic_bytes(audit/'ALETHEIA_V513_SHA256SUMS', ('\n'.join(digests)+'\n').encode())
     return summary

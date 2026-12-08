@@ -2,15 +2,17 @@
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import file_digest
+from pathlib import Path
+import shutil
 from heapq import heappop, heappush
 from os.path import relpath
 
 from ...core import atomic_bytes
 from .bars import INTERVALS, VERIFIED, coverage
-from .capture_policy import MAX_READER_BATCHES, STAGE2_SESSION
+from .capture_policy import CLOCK_REVIEW_BYTES, CLOCK_REVIEW_FILES, MAX_READER_BATCHES, STAGE2_SESSION
 from .capture_session import inspect_session, seal
 from .export_inventory import seal_inventory
-from .formal_binding import NETWORK_ROUTE
+from .formal_binding import NETWORK_ROUTE, RETRY
 from .feed import FORMAL_CHANNELS
 from .store import canonical, read, silver_rows
 
@@ -79,6 +81,10 @@ def channel_observations(events, symbol, start, end, reports, proof, integrity, 
             stats = reports[channel]
             if row['status'] == 'SUBSCRIBED':
                 stats['subscription_acks'] += 1
+            if row['status']=='EXCHANGE_EVENT_TIME_INVALID':
+                stats['statuses'][row['status']] += 1
+                stats['rows'] += 1
+                continue
             if kind in {'trade','book','public_metric'}:
                 stats['statuses'][row['status']] += 1
                 when = row['event_ms']
@@ -88,6 +94,8 @@ def channel_observations(events, symbol, start, end, reports, proof, integrity, 
                 if last_frame.get(channel) != identity:
                     stats['messages'] += 1
                     last_frame[channel] = identity
+                if row.get('timing'):
+                    stats['time_sources_'+row['timing']['event_time_source']] += 1
                 stats['latency_sum_ms'] += lag
                 stats['latency_max_ms'] = max(stats.get('latency_max_ms', lag), lag)
                 stats['latency_min_ms'] = min(stats.get('latency_min_ms', lag), lag)
@@ -120,11 +128,53 @@ def file_inventory(store):
     return files
 
 
+def write_clock_review(store, audit, *, session, receipts, coverage, channel_metrics, checks, summary):
+    capture = session['capture']
+    clock = capture.get('clock_integrity', {})
+    drills = capture.get('recovery_drill', {})
+    def json_lines(name, rows):
+        path = audit/name
+        if path.exists() or path.is_symlink():
+            raise ValueError('review artifact is immutable')
+        atomic_bytes(path,b''.join(canonical(row)+b'\n' for row in rows))
+
+    seal(audit/'SEGMENT_INVENTORY.json', {'session_id':session['session_id'],'segments':session['segments']})
+    json_lines('WRITER_RECEIPTS.jsonl', ({'sha256':key,'path':'receipts/'+key+'.json',
+                                        'frames':item['frames'],'receipt_available_ms':item['available_ms']}
+                                       for key,item in receipts))
+    json_lines('CLOCK_CALIBRATION_LOG.jsonl', clock.get('calibrations',[]))
+    json_lines('CLOCK_HEALTH_TIMELINE.jsonl',
+               sorted(clock.get('timeline',[])+clock.get('anomalies',[]), key=lambda row:row['utc_ms']))
+    json_lines('FEED_GAP_LEDGER.jsonl', capture.get('recovery_gaps',[]))
+    json_lines('RECONNECT_LEDGER.jsonl', (row['payload'] | {'utc_ms':row['received_ms'],
+                'writer_receipt':row['receipt'],'generation':row['session']}
+                for row in ordered_events(store,receipts) if row['status']=='DISCONNECTED'))
+    for role in ('depth','trade'):
+        seal(audit/f'RECOVERY_PROOF_{role.upper()}.json',drills.get(role,{'status':'NOT_RUN'}))
+    seal(audit/'TIMESTAMP_QUALITY_REPORT.json', {'channels':channel_metrics,'clock_status':clock.get('status'),
+        'clock_integrity_pass':summary['clock_integrity_pass'],'raw_and_derived_timestamps':'SEPARATE'})
+    seal(audit/'KLINE_COVERAGE_REPORT.json', {'minimum_percent':ENGINEERING_MIN_COVERAGE_PERCENT,
+        'combinations':coverage, 'clock_untrusted':clock.get('anomalies',[]), 'interpolated_windows':0})
+    seal(audit/'DATA_QUALITY_REPORT.json',summary | {'integrity':checks})
+    script = Path(__file__).with_name('verify_review.py').read_bytes()
+    atomic_bytes(audit/'verify_review.py',script)
+    atomic_bytes(audit/'DORO_REVIEW_PACKAGE_INDEX.md',(
+        '# DORO 独立复核索引\n\n从完整的证据副本执行 python3 audit/verify_review.py .。'
+        '原始证据保存在 evidence，审计清单保存在 audit。独立校验报告由复核者在外部生成。\n').encode())
+    count = sum(path.is_file() for path in audit.rglob('*'))+1
+    size = sum(path.stat().st_size for path in audit.rglob('*') if path.is_file())
+    if count > CLOCK_REVIEW_FILES or size > CLOCK_REVIEW_BYTES:
+        raise ValueError('clock review exceeded its reserved storage')
+
+
 def audit_capture(store, session_id, audit, *, clock_after):
     session = inspect_session(store, session_id)
     plan = session['plan']
     start, end = plan['start_ms'], plan['deadline_ms']
     capture = session['capture']
+    retry = plan['provenance'].get('capture_name') == RETRY
+    if retry and shutil.disk_usage(audit).free < STAGE2_SESSION.free_bytes + CLOCK_REVIEW_BYTES:
+        raise ValueError('STAGE2_DISK_FREE_FLOOR')
     segments = session['segment_details']
     receipts = store.receipts()
     checks = store.verify(frame_counts=True)
@@ -147,8 +197,8 @@ def audit_capture(store, session_id, audit, *, clock_after):
             rows, statuses = stats['rows'], stats['statuses']
             valid = statuses['VERIFIED'] + statuses['AUXILIARY_DEPTH']
             channel_metrics[f'{symbol}/{channel}'] = dict(stats) | {
-                'valid_rows':valid, 'duplicate_rows':statuses['DUPLICATE'],
-                'invalid_rows':rows-valid-statuses['DUPLICATE'], 'late_rows':statuses['STALE'],
+                'valid_rows':valid, 'subscription_acks':stats['subscription_acks'], 'duplicate_rows':statuses['DUPLICATE'],
+                'invalid_rows':rows-valid-statuses['DUPLICATE'], 'late_rows':statuses['STALE']+statuses['RECEIVE_LATENCY_HIGH'],
                 'clock_skew_rows':statuses['CLOCK_SKEW'],
                 'latency_mean_ms':stats['latency_sum_ms']/rows if rows else None,
                 'reconnections':max(0, stats['subscription_acks']-1),
@@ -189,8 +239,12 @@ def audit_capture(store, session_id, audit, *, clock_after):
                     and session['finished_ms'] >= end and end-start == STAGE2_SESSION.seconds*1000
                     and capture.get('elapsed_monotonic_seconds', 0) >= STAGE2_SESSION.seconds
                     and all(row['subscription_acks'] and row['valid_rows'] for row in channel_metrics.values()))
-    quality = (raw_complete and not capture.get('open_gaps')
-               and all((row['percent'] or 0) >= ENGINEERING_MIN_COVERAGE_PERCENT for row in coverage_metrics))
+    kline_pass = all((row['percent'] or 0) >= ENGINEERING_MIN_COVERAGE_PERCENT for row in coverage_metrics)
+    clock_pass = capture.get('clock_integrity', {}).get('clock_integrity_pass') is True
+    feed_pass = not capture.get('open_gaps') and not early_stop and not bad_proofs
+    drill_pass = all(capture.get('recovery_drill',{}).get(role,{}).get('status')=='PASS'
+                     for role in ('depth','trade')) and not bad_proofs
+    quality = raw_complete and feed_pass and kline_pass and (not retry or (clock_pass and drill_pass))
     no_data = not any(row['valid_rows'] for row in channel_metrics.values())
     route = {key: plan['provenance'][key] for key in NETWORK_ROUTE if key in plan['provenance']}
     if not route:
@@ -207,6 +261,16 @@ def audit_capture(store, session_id, audit, *, clock_after):
         'quality_status':'RESEARCH_DATA_QUALITY_PASS' if quality else 'BLOCKED',
         'trading':'DISABLED', **route,
     }
+    if retry:
+        validation = plan['provenance']['protocol_binding']['windows']['Validation']
+        lb, ub = (datetime.fromisoformat(validation[key]).timestamp()*1000
+                  for key in ('start_utc','end_utc_exclusive'))
+        summary.update(formal_raw_capture_complete=raw_complete, data_integrity_pass=status=='PASS',
+                       clock_integrity_pass=clock_pass, feed_continuity_pass=feed_pass,
+                       kline_coverage_pass=kline_pass, recovery_drill_pass=drill_pass,
+                       research_data_quality_pass=quality, preregistration_valid=False,
+                       confirmatory_research_admission='BLOCKED',
+                       validation_eligibility='ELIGIBLE' if quality and lb <= start < end <= ub else 'INELIGIBLE')
     seal(audit/'EXECUTION_MANIFEST.json', summary | {'provenance':plan['provenance'], 'capture':capture,
                                                     'clock_postflight':clock_after})
     seal_inventory(audit, summary | {'files':files, 'integrity':checks,
@@ -231,10 +295,21 @@ def audit_capture(store, session_id, audit, *, clock_after):
                       f"{row['strict_trades_all']}|{row['percent']}|" for row in coverage_metrics]
             lines += ['', '未定义的通道时延或缺口阈值为 UNDEFINED。通道状态、重连、持久化及延迟见清单。']
         atomic_bytes(audit/name, ('\n'.join(lines)+'\n').encode())
+    if retry:
+        write_clock_review(store,audit,session=session,receipts=receipts,coverage=coverage_metrics,
+                           channel_metrics=channel_metrics,checks=checks,summary=summary)
     evidence_path = relpath(store.root, audit)
     digests = [f"{file['sha256']}  {evidence_path}/{file['path']}" for file in files]
     for path in sorted(item for item in audit.rglob('*') if item.is_file()):
         with path.open('rb') as stream:
             digests.append(f"{file_digest(stream, 'sha256').hexdigest()}  {path.relative_to(audit).as_posix()}")
-    atomic_bytes(audit/'ALETHEIA_V513_SHA256SUMS', ('\n'.join(digests)+'\n').encode())
+    ledger = ('\n'.join(digests)+'\n').encode()
+    if retry:
+        usage = sum(path.stat().st_size for path in audit.rglob('*') if path.is_file())
+        if (usage + len(ledger) > CLOCK_REVIEW_BYTES or
+                usage + len(ledger) + byte_count > STAGE2_SESSION.bytes or
+                len(digests)+1 > STAGE2_SESSION.max_files or
+                shutil.disk_usage(audit).free-len(ledger) < STAGE2_SESSION.free_bytes):
+            raise ValueError('clock review ledger exceeds storage safety limits')
+    atomic_bytes(audit/'ALETHEIA_V513_SHA256SUMS',ledger)
     return summary

@@ -30,12 +30,14 @@ FOLDERS = ('bronze', 'silver', 'receipts', 'rules', 'gold', 'registrations', 'sa
 SILVER = {'kind': pl.String, 'symbol': pl.String, 'channel': pl.String, 'status': pl.String,
           'event_ms': pl.Int64, 'received_ms': pl.Int64, 'ordinal': pl.Int64,
           'session': pl.String, 'source': pl.String, 'origin': pl.String, 'raw_sha': pl.String,
-          'rule_sha': pl.String, 'payload': pl.String}
+          'rule_sha': pl.String, 'payload': pl.String, 'timing': pl.String}
 
 
 def silver_rows(raw):
     for row in pl.read_parquet(BytesIO(raw)).iter_rows(named=True):
         payload = json.loads(row['payload'])
+        if row.get('timing') is not None:
+            row['timing'] = json.loads(row['timing'])
         if row['kind'] == 'book' and row['channel'] in AUX_DEPTH and row['status'] == 'DEGRADED_DEPTH':
             row['status'] = AUXILIARY_DEPTH
             payload.update(current_book_state=AUXILIARY_DEPTH, executable=False)
@@ -130,10 +132,10 @@ class Stage2CaptureBudget:
     """Count market writes and reserve independent space for draining and sealing."""
     DRAIN_BYTES = 128 * 1024**2
 
-    def __init__(self, root, segments):
+    def __init__(self, root, segments, *, audit_files=0, audit_bytes=0):
         self.root = root
-        self.seal_files = segments + 3  # Start, end, and optional cooperative-stop signal.
-        self.seal_bytes = self.seal_files * MANIFEST_MAX_BYTES
+        self.seal_files = segments + 3 + audit_files  # Start, end, stop signal and reserved review artifacts.
+        self.seal_bytes = (segments+3)*MANIFEST_MAX_BYTES + audit_bytes
         self.bytes = 0
         self.files = 0
         self.batches = 0
@@ -273,18 +275,21 @@ class Store:
             digest = checksum(frame.raw)
             bronze.append(canonical({'source': frame.source, 'session': frame.session,
                                      'origin': frame.origin, 'received_ms': frame.received_ms, 'ordinal': frame.ordinal,
-                                     'raw_sha': digest, 'body': b64encode(frame.raw).decode()}))
+                                     'raw_sha': digest, 'body': b64encode(frame.raw).decode()}
+                                    | ({'timing':frame.timing} if frame.timing is not None else {})))
             try:
                 silver.extend(normalizer.parse(frame))
             except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError):
                 silver.append({'origin': frame.origin, 'source': frame.source, 'session': frame.session,
                                'received_ms': frame.received_ms, 'event_ms': frame.received_ms,
                                'kind': 'session', 'status': 'INVALID_FRAME', 'raw_sha': digest, 'ordinal': frame.ordinal,
-                               'payload': {}})
+                               'payload': {}, 'timing':frame.timing})
                 normalizer.invalidate(frame.session)
         serialization_started = perf_counter()
         raw = gzip.compress(b'\n'.join(bronze) + b'\n', compresslevel=3, mtime=0)
-        values = [event | {'payload': canonical(event['payload']).decode()} for event in silver]
+        values = [event | {'payload':canonical(event['payload']).decode(),
+                           'timing':canonical(event['timing']).decode() if event.get('timing') is not None else None}
+                  for event in silver]
         buffer = BytesIO()
         pl.DataFrame(values, schema=SILVER).write_parquet(buffer)
         normalized = buffer.getvalue()
@@ -297,7 +302,8 @@ class Store:
         bronze_id = put(self.folder('bronze'), '.jsonl.gz', raw)
         silver_id = put(self.folder('silver'), '.parquet', normalized)
         receipt = {'schema': SCHEMA, 'bronze': bronze_id, 'silver': silver_id,
-                   'available_ms': max(self.clock(), max(frame.received_ms for frame in frames)),
+                   'available_ms': max(self.clock(), max(frame.received_ms for frame in frames),
+                                       max((row['event_ms'] for row in silver if row['status']=='VERIFIED'),default=0)),
                    'first_received_ms': min(frame.received_ms for frame in frames),
                    'last_received_ms': max(frame.received_ms for frame in frames),
                    'frames': len(frames), 'bytes': len(raw) + len(normalized),
@@ -344,6 +350,8 @@ class Store:
         for _, item in self.receipts():
             bronze = read(self.folder('bronze'), '.jsonl.gz', item['bronze'])
             hashes = set()
+            raw_timing = {}
+            timestamps = {}
             for line in gzip.decompress(bronze).splitlines():
                 record = json.loads(line)
                 frame = Frame(record['source'], record['session'], record['received_ms'],
@@ -351,6 +359,17 @@ class Store:
                 if checksum(frame.raw) != record['raw_sha']:
                     raise ValueError('raw frame hash mismatch')
                 hashes.add(record['raw_sha'])
+                if 'timing' in record:
+                    frame_id = (frame.session,record['ordinal'],record['raw_sha'])
+                    timing = record['timing']
+                    if timing['anchored_utc_ms'] != frame.received_ms:
+                        raise ValueError('inconsistent anchored Bronze timestamp')
+                    raw_timing[frame_id] = timing
+                    try:
+                        message = json.loads(frame.raw)
+                        timestamps[frame_id] = [row.get('ts') for row in message.get('data',()) if isinstance(row,dict)]
+                    except (ValueError, AttributeError, TypeError):
+                        timestamps[frame_id] = []
                 if frame_counts:
                     try:
                         raw = json.loads(frame.raw)
@@ -365,6 +384,15 @@ class Store:
             for event in values:
                 if event['raw_sha'] not in hashes or event['received_ms'] > item['available_ms']:
                     raise ValueError('event references unavailable raw evidence')
+                if raw_timing:
+                    key = (event['session'],event['ordinal'],event['raw_sha'])
+                    received = raw_timing.get(key)
+                    timing = event.get('timing') or {}
+                    if (received is None or timing.get('anchored_utc_ms') != event['received_ms']
+                            or any(timing.get(k) != v for k,v in received.items())
+                            or ('exchange_event_time_raw' in timing and
+                                timing['exchange_event_time_raw'] not in timestamps[key])):
+                        raise ValueError('event references inconsistent clock evidence')
                 if event.get('rule_sha') and event['rule_sha'] not in rules:
                     rules[event['rule_sha']] = self.rule(event['rule_sha'])
                 rule = rules.get(event.get('rule_sha'))

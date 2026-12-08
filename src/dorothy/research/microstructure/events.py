@@ -121,6 +121,8 @@ class Normalizer:
         raw = json.loads(frame.raw)
         common = {'raw_sha': digest, 'source': frame.source, 'session': frame.session,
                   'received_ms': frame.received_ms, 'origin': frame.origin, 'ordinal': frame.ordinal}
+        if frame.timing is not None:
+            common['timing'] = frame.timing
         if 'capture_status' in raw:
             state = raw['capture_status']
             if state in MARKET_CONTROLS and state != 'WATERMARK':
@@ -157,20 +159,49 @@ class Normalizer:
         for row in raw['data']:
             if row.get('instId', symbol) != symbol:
                 raise ValueError('event instrument mismatch')
-            when = epoch(row.get('ts', frame.received_ms) if channel == 'funding-rate' else row['ts'])
-            status = 'VERIFIED'
-            if when > frame.received_ms:
-                status = 'CLOCK_SKEW'
-            elif frame.received_ms - when > self.max_lag_ms:
-                status = 'STALE'
-            elif (frame.session, key) not in self.subscribed:
+            when_raw = row.get('ts')
+            if frame.timing is None:
+                when = epoch(row.get('ts', frame.received_ms) if channel == 'funding-rate' else row['ts'])
+                status = ('CLOCK_SKEW' if when > frame.received_ms else
+                          'STALE' if frame.received_ms-when > self.max_lag_ms else 'VERIFIED')
+                timing = {}
+            else:
+                record = frame.timing
+                timing = {'timing':record | {'exchange_event_time_raw':when_raw,
+                                             'event_time_source':'OKX_TS'}}
+                try:
+                    when = epoch(when_raw)
+                except (ValueError, TypeError):
+                    if channel == 'funding-rate' and when_raw is None:
+                        when = record['anchored_utc_ms']
+                        status = 'EVENT_TIME_DERIVED'
+                        timing['timing']['event_time_source'] = 'MONOTONIC_ANCHOR'
+                    else:
+                        when = None
+                        status = 'EXCHANGE_EVENT_TIME_INVALID'
+                else:
+                    receive = record['anchored_utc_ms']+record['exchange_offset_ms']
+                    if when > receive+record['uncertainty_ms']:
+                        status = 'EXCHANGE_TIME_OFFSET'
+                    elif receive-when > self.max_lag_ms:
+                        status = 'RECEIVE_LATENCY_HIGH'
+                    else:
+                        status = 'VERIFIED'
+                if record['status'] != 'TRUSTED' and status != 'EXCHANGE_EVENT_TIME_INVALID':
+                    status = record['status']
+            if status == 'VERIFIED' and (frame.session, key) not in self.subscribed:
                 status = 'PARTIAL'
-            if not rule:
+            if not rule and (frame.timing is None or status == 'VERIFIED'):
                 status = 'PIT_UNPROVEN'
-            event = {**item, 'event_ms': when, 'status': status}
+            event = {**item, **timing, 'event_ms': when, 'status': status}
+            if when is None:
+                result.append(event | {'kind':'session','payload':{}})
+                continue
             if channel in TRADE_CHANNELS:
-                event.update(kind='trade', payload=self.trade(frame, symbol, channel, row, rule, when))
+                event.update(kind='trade', payload=self.trade(frame, symbol, channel, row, rule, when, status=status))
                 event['status'] = event['payload'].pop('error', status)
+                if frame.timing is not None and event['status']=='OUT_OF_ORDER':
+                    event['timing']['quality'] = 'EVENT_TIME_OUT_OF_ORDER'
             elif channel in BOOK_CHANNELS:
                 stream = (frame.session, key, item['rule_sha'])
                 book = self.books.setdefault(stream, Book())
@@ -209,20 +240,21 @@ class Normalizer:
         self.books = {key: book for key, book in self.books.items() if key[0] != session}
         self.trade_time = {key: value for key, value in self.trade_time.items() if key[0] != session}
 
-    def trade(self, frame, symbol, channel, row, rule, when):
+    def trade(self, frame, symbol, channel, row, rule, when, *, status='VERIFIED'):
         identifier = str(row['tradeId'])
         if not identifier.isascii() or not identifier.isdigit() or not 1 <= len(identifier) <= 24:
             raise ValueError('invalid trade id')
         key = (symbol, channel, identifier) if self.independent_trade_channels else (symbol, identifier)
-        if key in self.seen:
-            return {'trade_id': identifier, 'error': 'DUPLICATE'}
-        self.seen[key] = None
-        if len(self.seen) > 250_000:
-            self.seen.popitem(last=False)
-        clock_key = (frame.session, symbol)
-        if when < self.trade_time.get(clock_key, 0):
-            return {'trade_id': identifier, 'error': 'OUT_OF_ORDER'}
-        self.trade_time[clock_key] = when
+        if frame.timing is None or status in {'VERIFIED','RECEIVE_LATENCY_HIGH'}:
+            if key in self.seen:
+                return {'trade_id': identifier, 'error': 'DUPLICATE'}
+            self.seen[key] = None
+            if len(self.seen) > 250_000:
+                self.seen.popitem(last=False)
+            clock_key = (frame.session, symbol, channel) if frame.timing else (frame.session, symbol)
+            if when < self.trade_time.get(clock_key, 0):
+                return {'trade_id': identifier, 'error': 'OUT_OF_ORDER'}
+            self.trade_time[clock_key] = when
         side = row['side']
         if side not in {'buy', 'sell'}:
             raise ValueError('ambiguous aggressor side')

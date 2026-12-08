@@ -1,16 +1,18 @@
 """Foreground collection of the two registered swaps on public OKX feeds."""
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from datetime import datetime
 from functools import partial
 import json
+import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import platform
 import re
 import shutil
 import subprocess
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -21,13 +23,15 @@ from websockets.exceptions import InvalidStatus
 from ...core import Settings, lock
 from ...quant.micro.network import Network, network_code
 from ..forward.ledger import private_root
-from .capture_policy import (MAX_READER_BATCHES, STAGE2_PRODUCTS, STAGE2_SEGMENT_SECONDS,
+from .capture_policy import (CLOCK_REVIEW_BYTES, CLOCK_REVIEW_FILES, MAX_READER_BATCHES, STAGE2_PRODUCTS, STAGE2_SEGMENT_SECONDS,
                              STAGE2_SESSION, StorageSafetyStop)
 from .capture_session import capture_profile, run_capture, seal, verified
 from .cli import CONFIG, SAFETY, refresh_rules
+from .clock_health import CaptureClock, ClockPolicy, ClockSource, calibrate
 from .feed import (AGGREGATED_TRADE, BUSINESS, FORMAL_CHANNELS, PUBLIC, PUBLIC_CHANNELS,
                    TRADE, CaptureSettings, MarketREST, capture, connect, subscriptions, utc_ms)
-from .formal_binding import CAPTURE, NETWORK_ROUTE, load_binding
+from .formal_binding import CAPTURE, NETWORK_ROUTE, RETRY, RETRY_LINK, load_binding
+from .recovery_drill import RecoveryDrill
 from .store import SCHEMA, SILVER, Stage2CaptureBudget, Store, canonical, checksum
 
 def verify_revision(repo, expected):
@@ -135,9 +139,9 @@ def check_other_collectors():
             continue
 
 
-def ensure_new_capture(collection):
+def ensure_new_capture(collection, capture_name=CAPTURE):
     for path in collection.glob('*/evidence/sessions/*.start.json'):
-        if verified(path)['body'].get('provenance',{}).get('capture_name') == CAPTURE:
+        if verified(path)['body'].get('provenance',{}).get('capture_name') == capture_name:
             raise ValueError('MM03_FORMAL_CAPTURE_ALREADY_STARTED')
 
 
@@ -160,8 +164,80 @@ async def retry_instrument_rules(rest, missing, pending):
             missing.remove(symbol)
 
 
+def retry_history(collection, session_id, digest):
+    if not re.fullmatch(r'[0-9a-f]{32}',session_id or '') or not re.fullmatch(r'[0-9a-f]{64}',digest or ''):
+        raise ValueError('MM03_SUPERSEDED_IDENTITY_REQUIRED')
+    matches = list(collection.glob(f'*/evidence/sessions/{session_id}.end.json'))
+    if len(matches) != 1:
+        raise ValueError('MM03_SUPERSEDED_SESSION_MISSING')
+    end = verified(matches[0])
+    if (end['sha256'] != digest
+            or end['body']['session_id'] != session_id or end['body']['status'] != 'PARTIAL'):
+        raise ValueError('MM03_SUPERSEDED_SESSION_MISMATCH')
+    audit = matches[0].parents[2]/'audit'
+    run = verified(audit/'EXECUTION_MANIFEST.json')['body']
+    if run['session_id'] != session_id or run['quality_status'] != 'BLOCKED':
+        raise ValueError('MM03_SUPERSEDED_QUALITY_MISMATCH')
+    return RETRY_LINK | {'supersedes_session_id':session_id,'superseded_manifest_sha256':end['sha256']}
+
+
+def check_paper_processes():
+    actions = {'paper-run','paper-step','paper-start'}
+    for process in psutil.process_iter(['cmdline']):
+        arguments = process.info['cmdline'] or ()
+        if arguments and Path(arguments[0]).name.startswith(('python','dorothy')) and actions.intersection(arguments):
+            raise RuntimeError('MM03_PAPER_PROCESS_ACTIVE')
+
+
+@contextmanager
+def mac_clock_environment():
+    if platform.system() != 'Darwin':
+        raise RuntimeError('MM03_MAC_CLOCK_REQUIRED')
+
+    def output(*arguments):
+        return subprocess.check_output(arguments,text=True,timeout=8)
+
+    if "AC Power" not in output('/usr/bin/pmset','-g','batt'):
+        raise RuntimeError('MM03_AC_POWER_UNVERIFIED')
+    if not re.search(r'^\s*state = running$',output('/bin/launchctl','print','system/com.apple.timed'),re.M):
+        raise RuntimeError('MM03_TIME_SERVICE_UNVERIFIED')
+    recent_sync = output('/usr/bin/log','show','--style','compact','--last','45m',
+                         '--predicate','process == "timed" AND eventMessage CONTAINS "cmd,T,src,NTP"')
+    if not any('cmd,T,src,NTP' in row and 'timed[' in row for row in recent_sync.splitlines()):
+        raise RuntimeError('MM03_RECENT_NTP_UNVERIFIED')
+    with subprocess.Popen(['/usr/bin/caffeinate','-is','-w',str(os.getpid())],
+                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as power:
+        try:
+            for _ in range(5):
+                owned = [row for row in output('/usr/bin/pmset','-g','assertions').splitlines()
+                         if f'pid {power.pid}(caffeinate)' in row]
+                if all(any(kind in row for row in owned)
+                       for kind in ('PreventUserIdleSystemSleep','PreventSystemSleep')):
+                    break
+                sleep(.2)
+            else:
+                raise RuntimeError('MM03_PROCESS_SLEEP_ASSERTIONS_UNVERIFIED')
+            yield {'power':'AC','timed_service':'RUNNING','sleep_protection':'PROCESS_ASSERTIONS_VERIFIED',
+                   'sleep_assertion_pid':power.pid,'recent_ntp_observed':True,'paper':'NO_ACTIVE_PROCESS'}
+        finally:
+            if power.poll() is None:
+                power.terminate()
+
+
+async def monitor_calibration(rest, session_clock):
+    while True:
+        await asyncio.sleep(session_clock.policy.recalibrate_seconds)
+        recent = await asyncio.to_thread(calibrate,rest,session_clock.source,
+                                         session_clock.policy,session_clock)
+        session_clock.update(recent)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--retry-01',action='store_true')
+    parser.add_argument('--supersedes-session-id')
+    parser.add_argument('--supersedes-manifest-sha256')
+    parser.add_argument('--clock-guard-ms',type=int,default=500)
     parser.add_argument('--release-sha', required=True)
     parser.add_argument('--runner-sha256', required=True)
     parser.add_argument('--protocol-file', type=Path, required=True)
@@ -171,6 +247,8 @@ def main(argv=None):
     parser.add_argument('--historical-session-id')
     parser.add_argument('--historical-manifest-sha256')
     args = parser.parse_args(argv)
+    capture_name = RETRY if args.retry_01 else CAPTURE
+    session_clock = None
     repo = CONFIG.parents[2]
     try:
         verify_revision(repo, args.release_sha)
@@ -189,10 +267,14 @@ def main(argv=None):
     config = capture_profile(capture_config,STAGE2_SESSION,STAGE2_PRODUCTS,FORMAL_CHANNELS,STAGE2_SEGMENT_SECONDS)
     fingerprints = {'config_sha256': checksum(canonical(config)),
                     'schema_fingerprint': checksum(canonical({key:str(value) for key,value in SILVER.items()}))}
-    with lock(SimpleNamespace(storage=storage), name='aletheia-v513-formal-okx'):
+    environment = mac_clock_environment() if args.retry_01 else nullcontext({})
+    with lock(SimpleNamespace(storage=storage), name='aletheia-v513-formal-okx'), environment as system:
+        if args.retry_01:
+            check_paper_processes()
         check_other_collectors()
         collection = private_root(storage/'aletheia-v513-formal', create=True)
-        ensure_new_capture(collection)
+        ensure_new_capture(collection,capture_name)
+        retry = retry_history(collection,args.supersedes_session_id,args.supersedes_manifest_sha256) if args.retry_01 else {}
         if shutil.disk_usage(collection).free < STAGE2_SESSION.free_bytes:
             raise RuntimeError('STAGE2_DISK_FREE_FLOOR')
         folder = private_root(collection/uuid4().hex, create=True)
@@ -222,13 +304,17 @@ def main(argv=None):
                         rejected_rules.append(symbol)
                 return consume(frames)
 
-            refresh = asyncio.create_task(retry_instrument_rules(rest, missing, pending)) if missing else None
+            tasks = []
+            if missing:
+                tasks.append(asyncio.create_task(retry_instrument_rules(rest,missing,pending)))
+            if session_clock is not None:
+                tasks.append(asyncio.create_task(monitor_calibration(MarketREST(network=network),session_clock)))
             try:
-                result = await capture(write if refresh else consume, **options)
+                result = await capture(write if missing else consume, **options)
             finally:
-                if refresh:
-                    refresh.cancel()
-                    await asyncio.gather(refresh, return_exceptions=True)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
             return result | {'elapsed_monotonic_seconds': monotonic()-start,
                              'provider_denials': denied.copy(), 'recovered_rule_receipts':recovered_rules,
                              'rejected_rule_refreshes':rejected_rules}
@@ -244,13 +330,34 @@ def main(argv=None):
                 raise
 
         with store.writer():
-            budget = Stage2CaptureBudget(store.root, 60)
+            reserve = {'audit_files':CLOCK_REVIEW_FILES,'audit_bytes':CLOCK_REVIEW_BYTES} if args.retry_01 else {}
+            budget = Stage2CaptureBudget(store.root,60,**reserve)
             if reason := budget.stop_reason():
                 seal(audit/'preflight.json', {'state':'BLOCKED', 'reason':reason} | NETWORK_ROUTE)
                 print(f'BLOCKED {audit}', flush=True)
                 return 2
             rules, errors = refresh_rules(store, rest, STAGE2_PRODUCTS)
-            clock = clock_diagnostic(rest)
+            if args.retry_01:
+                source = ClockSource()
+                policy = ClockPolicy(max_error_ms=args.clock_guard_ms)
+                clock = calibrate(rest,source,policy)
+                try:
+                    session_clock = CaptureClock(source,policy,clock)
+                    if errors or set(rules) != STAGE2_PRODUCTS:
+                        raise ValueError('MM03_PUBLIC_RULE_EVIDENCE_UNAVAILABLE')
+                    dates = binding['windows']['Validation']
+                    start = session_clock.utc_ms(session_clock.anchor)
+                    epoch = lambda key: int(datetime.fromisoformat(dates[key]).timestamp()*1000)
+                    if not epoch('start_utc') <= start <= epoch('end_utc_exclusive')-STAGE2_SESSION.seconds*1000:
+                        raise ValueError('MM03_RETRY_OUTSIDE_VALIDATION')
+                except ValueError as exc:
+                    seal(audit/'preflight.json',{'state':'BLOCKED','reason':str(exc),'clock':clock,
+                                                'system':system,**NETWORK_ROUTE})
+                    print(f'BLOCKED {audit}',flush=True)
+                    return 2
+                store.clock = session_clock.availability_ms
+            else:
+                clock = clock_diagnostic(rest)
             provenance = fingerprints | {
                 'exchange':'OKX', 'release_commit':args.release_sha,
                 'runner_sha256':binding['runner_sha256'], 'schema':SCHEMA,
@@ -258,11 +365,13 @@ def main(argv=None):
                 'device':{'system':platform.system(), 'architecture':platform.machine(),
                           'macos':platform.mac_ver()[0], 'python':platform.python_version()},
                 'historical_reference':history, 'clock_preflight':clock,
-                'capture_name':CAPTURE, 'protocol_binding':binding,
+                'capture_name':capture_name, 'protocol_binding':binding, **retry,
                 **NETWORK_ROUTE,
-                'trading':SAFETY, 'capture_config':config,
+                'trading':SAFETY, 'capture_config':config, 'system_preflight':system,
                 'timestamp_rules':{'event':'provider UTC epoch milliseconds',
-                    'receive':'local UTC epoch milliseconds', 'available':'verified batch receipt time',
+                    'receive':('monotonic anchored UTC with raw wall and calibration evidence'
+                               if session_clock else 'local UTC epoch milliseconds'),
+                    'available':'verified batch receipt time',
                     'window':'start inclusive, end exclusive'},
                 'file_layout':{'pending_inventory':'sealed receipts and segment references',
                     'paths':['bronze', 'silver', 'receipts', 'rules', 'sessions']},
@@ -272,7 +381,8 @@ def main(argv=None):
             result = run_capture(store, rules=rules, errors=errors, network=network,
                 seconds=STAGE2_SESSION.seconds, products=STAGE2_PRODUCTS, channels=FORMAL_CHANNELS,
                 cfg=capture_config, limits=STAGE2_SESSION, provenance=provenance,
-                connector=routed, capture_run=runtime, segment_observer=segment_update)
+                connector=routed, capture_run=runtime, segment_observer=segment_update,
+                capture_clock=session_clock,drill=RecoveryDrill() if session_clock else None)
         from .formal_audit import audit_capture
 
         clock_after = clock_diagnostic(rest)

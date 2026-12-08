@@ -1,0 +1,350 @@
+import asyncio
+from dataclasses import replace
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from dorothy.quant.micro.network import Network
+from dorothy.research.microstructure.capture_policy import GIB, STAGE2_PRODUCTS, STAGE2_SESSION
+from dorothy.research.microstructure.capture_session import capture_profile, inspect_session, run_capture
+from dorothy.research.microstructure.clock_health import CaptureClock, ClockPolicy, ClockSource, NS_MS, calibrate
+from dorothy.research.microstructure.events import Normalizer
+from dorothy.research.microstructure.feed import FORMAL_CHANNELS, CaptureSettings, Recovery
+from dorothy.research.microstructure.formal_binding import NETWORK_ROUTE, RETRY, RETRY_LINK
+from dorothy.research.microstructure.recovery_drill import RecoveryDrill
+from dorothy.research.microstructure.store import read, silver_rows
+from dorothy.research.microstructure.verify_review import verify
+
+from test_mm03_formal_binding import REVISION, bind, protocol
+from test_v51_microstructure import SYM, T, msg, storage, trade
+from test_v513_stage2_preflight import swaps
+
+PAST = RETRY_LINK | {'supersedes_session_id':'a'*32,'superseded_manifest_sha256':'b'*64}
+
+
+class SimulatedTime:
+    def __init__(self):
+        self.wall = T*NS_MS
+        self.tick = 0
+        self.continuous = 0
+        self.source = ClockSource(lambda:self.wall,lambda:self.tick,lambda:self.continuous)
+
+    def step(self, ms, *, wall=0, sleep=0):
+        self.tick += ms*NS_MS
+        self.wall += (ms+wall+sleep)*NS_MS
+        self.continuous += (ms+sleep)*NS_MS
+
+    def responses(self, readings):
+        samples = iter(readings)
+
+        def request(*_):
+            rtt, offset = next(samples)
+            midpoint = self.wall//NS_MS + rtt//2
+            self.step(rtt)
+            if offset is None:
+                raise TimeoutError
+            return SimpleNamespace(rows=[{'ts':str(midpoint+offset)}])
+
+        return SimpleNamespace(get=request)
+
+    def calibrate(self, samples=None):
+        return calibrate(self.responses(samples or [(20,100)]*5),self.source,ClockPolicy())
+
+
+@pytest.mark.parametrize(('samples','status'),[
+    ([(20,100)]*5,'TRUSTED'),
+    ([(20,501)]*5,'LOCAL_CLOCK_OFFSET'),
+    ([(20,x) for x in (0,0,600,0,0)],'LOCAL_CLOCK_OFFSET'),
+    ([(20,None)]*5,'CLOCK_CALIBRATION_UNAVAILABLE'),
+])
+def test_startup_calibration_is_bounded_and_reports_unknown(samples,status):
+    time = SimulatedTime()
+    result = time.calibrate(samples)
+    assert len(result['samples'])==5 and result['status']==status
+    if status!='TRUSTED':
+        with pytest.raises(ValueError,match='untrusted'):
+            CaptureClock(time.source,ClockPolicy(),result)
+    if status=='CLOCK_CALIBRATION_UNAVAILABLE':
+        assert result['offset_ms'] is result['uncertainty_ms'] is None
+
+
+def test_calibration_prefers_three_fastest_and_binds_raw_observations():
+    time = SimulatedTime()
+    samples = [(90,200),(80,250),(10,115),(20,110),(30,100)]
+    first = time.calibrate(samples)
+    repeat = SimulatedTime().calibrate(samples)
+    assert first==repeat
+    assert first['offset_ms']==110 and first['uncertainty_ms']==26
+    assert len(first['calibration_id'])==64
+    assert first['samples'][2]['finish']['monotonic_ns']==180*NS_MS
+
+
+@pytest.mark.parametrize('step',[-4167,4167])
+def test_wall_step_does_not_change_anchored_utc_or_elapsed_duration(step):
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    started = clock.start()
+    time.step(250,wall=step)
+    reading = clock.sample(poll=True)
+    stamp = clock.stamp(reading)
+    assert clock.utc_ms(reading)==started+250
+    assert stamp['wall_ns']==time.wall and stamp['monotonic_ns']==time.tick
+    assert stamp['status']=='LOCAL_WALL_CLOCK_STEP' and not clock.safety_stop
+    assert clock.report(reading)['monotonic_seconds']==.25
+
+
+@pytest.mark.parametrize('suspension',[False,True])
+def test_suspension_or_long_scheduler_gap_is_a_safety_stop(suspension):
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    clock.start()
+    time.step(50,sleep=4000) if suspension else time.step(4000)
+    clock.sample(poll=True)
+    assert clock.safety_stop and clock.status=='MONOTONIC_CLOCK_DISCONTINUITY'
+
+
+def test_periodic_unknown_and_discontinuity_cannot_silently_restore_trust():
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    clock.start()
+    clock.update(time.calibrate([(20,None)]*5))
+    clock.update(time.calibrate())
+    stamp = clock.stamp(clock.sample(poll=True))
+    assert stamp['status']=='CLOCK_CALIBRATION_UNAVAILABLE'
+    assert len(clock.calibrations)==3 and len(clock.anomalies)==1
+
+
+def test_complete_duration_and_wall_offset_evidence_independent(swaps,protocol,monkeypatch):
+    store,rules = swaps
+    monkeypatch.setattr('dorothy.research.microstructure.store.shutil.disk_usage',
+                        lambda _:SimpleNamespace(free=45*GIB))
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    config = CaptureSettings()
+    binding = bind(protocol)
+    provenance = {'capture_name':RETRY,'protocol_binding':binding,'runner_sha256':binding['runner_sha256'],
+                  'release_commit':REVISION,'capture_config':capture_profile(config,STAGE2_SESSION,
+                  STAGE2_PRODUCTS,FORMAL_CHANNELS,120)} | NETWORK_ROUTE | PAST
+
+    async def collect(writer, **options):
+        assert options['capture_clock'] is clock
+        before = clock.sample()
+        start = clock.utc_ms(before)
+        instrument = replace(msg('trades-all',0),origin='PUBLIC',ordinal=1,received_ms=start,timing=clock.stamp(before))
+        actual = replace(trade(0,1),origin='PUBLIC',ordinal=2,received_ms=start,timing=clock.stamp(before))
+        writer((instrument,actual))
+        time.step(7_199_999,wall=4167)
+        return {'frames':2,'written_frames':2}
+
+    with store.writer():
+        outcome = run_capture(store,rules=rules,errors={},network=Network(),seconds=7200,products=STAGE2_PRODUCTS,
+            channels=FORMAL_CHANNELS,limits=STAGE2_SESSION,cfg=config,provenance=provenance,
+            capture_run=collect,capture_clock=clock)
+    evidence = inspect_session(store,outcome['session_id'])
+    assert outcome['reason']=='MONOTONIC_CAPTURE_INTERRUPTED'
+    assert outcome['capture']['elapsed_monotonic_seconds']==7199.999
+    assert evidence['plan']['deadline_ms']-evidence['plan']['start_ms']==7_200_000
+    assert evidence['segment_details'][-1]['status']=='INTERRUPTED'
+    assert outcome['capture']['clock_integrity']['status']=='LOCAL_WALL_CLOCK_STEP'
+    assert store.verify(frame_counts=True)['frame_counts']=={'public_frames':2}
+
+
+@pytest.mark.parametrize(('channel','offset','expected'),[
+    ('trades-all',50,'VERIFIED'),
+    ('trades',150,'VERIFIED'),
+    ('books',5000,'EXCHANGE_TIME_OFFSET'),
+    ('books5',5000,'EXCHANGE_TIME_OFFSET'),
+    ('bbo-tbt',5000,'EXCHANGE_TIME_OFFSET'),
+    ('open-interest',5000,'EXCHANGE_TIME_OFFSET'),
+    ('funding-rate',5000,'EXCHANGE_TIME_OFFSET'),
+    ('open-interest',-4000,'RECEIVE_LATENCY_HIGH'),
+])
+def test_timing_is_classified_from_calibrated_reception(storage,channel,offset,expected):
+    _,rule = storage
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    utc = clock.start()
+    reading = clock.sample()
+    timing = clock.stamp(reading)
+    def timed(frame):
+        return replace(frame,received_ms=utc,timing=timing,origin='PUBLIC')
+    n = Normalizer({SYM:rule},independent_trade_channels=True)
+    n.parse(timed(msg(channel,0)))
+    raw = msg(channel,offset,row={'tradeId':'1','side':'buy','px':'100','sz':'1'})
+    row, = n.parse(timed(raw))
+    assert row['status']==expected
+    assert row['event_ms']==T+offset
+    assert row['timing']['exchange_event_time_raw']==str(T+offset)
+    assert row['timing']['wall_ns']==time.wall
+    assert row['timing']['calibration_id']==clock.calibration['calibration_id']
+    assert row['timing']['uncertainty_ms']==11
+    if channel=='trades-all':
+        older, = n.parse(timed(trade(20,2)))
+        assert older['status']=='OUT_OF_ORDER' and older['timing']['quality']=='EVENT_TIME_OUT_OF_ORDER'
+
+
+def test_unknown_funding_event_time_is_derived_and_not_substituted_for_invalid_trade(storage):
+    _,rule = storage
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    utc = clock.start()
+    n = Normalizer({SYM:rule})
+    def parse(channel, row):
+        frame = msg(channel,0,row=row)
+        payload = json.loads(frame.raw)
+        payload['data'][0].pop('ts')
+        return n.parse(replace(frame,raw=json.dumps(payload).encode(),origin='PUBLIC',
+                                 received_ms=utc,timing=clock.stamp(clock.sample())))[0]
+    funding = parse('funding-rate',{'fundingTime':str(T+90000)})
+    assert funding['status']=='EVENT_TIME_DERIVED'
+    assert funding['timing']['event_time_source']=='MONOTONIC_ANCHOR'
+    invalid = parse('trades-all',{'tradeId':'2'})
+    assert invalid['status']=='EXCHANGE_EVENT_TIME_INVALID' and invalid['event_ms'] is None
+
+
+def test_clock_failure_does_not_request_transport_reconnect(storage):
+    _, rule = storage
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    utc = clock.start()
+    recovery = Recovery()
+    n = Normalizer({SYM:rule}, recovery=recovery)
+    session = 'retry:trade:0'
+    recovery.arm(session,[(SYM,'trades-all')])
+    def timed(frame):
+        stamp = clock.stamp(clock.sample())
+        return replace(frame,session=session,received_ms=stamp['anchored_utc_ms'],timing=stamp,origin='PUBLIC')
+    recovery.observe(n.parse(timed(msg('trades-all',0))),utc,'a'*64)
+    time.step(10,wall=4167)
+    row, = n.parse(timed(trade(10,55)))
+    assert row['status']=='LOCAL_WALL_CLOCK_STEP'
+    recovery.observe([row],utc+10,'b'*64)
+    assert recovery.trade_break(session) is None and recovery.ready(session)=={}
+
+
+def test_drills_are_serial_and_require_two_durable_proofs_per_role():
+    drill = RecoveryDrill()
+    drill.begin(100)
+    ready = {(symbol,'books'):{'ack_ms':1} for symbol in STAGE2_PRODUCTS}
+    assert not drill.targets('run:depth:0',3699,ready)
+    assert drill.targets('run:depth:0',3700,ready)
+    assert not drill.targets('run:trade:0',3760,ready)
+    assert not drill.targets('run:depth:0',3710,ready)
+    assert drill.report()['depth']['status']=='FAIL'
+    for symbol in STAGE2_PRODUCTS:
+        proof = {'role':'depth','symbol':symbol,'trigger_reason':'CONTROLLED_RECOVERY_DRILL',
+                 'old_generation':'run:depth:0','new_generation':'run:depth:1','validation':'VERIFIED_DURABLE_MARKET_DATA',
+                 'detected_ms':100,'reconnect_ms':110,'ack_ms':120,'snapshot_ms':125,'first_valid_ms':130,
+                 'evidence_receipt':'a'*64,'recovery_duration_ms':30}
+        drill.observe(proof)
+    assert drill.report()['depth']['status']=='PASS'
+    assert drill.targets('run:trade:0',3760,ready)
+    assert drill.report()['trade']['status']=='FAIL'
+
+
+def test_independent_ledger_verifier_reports_tamper_missing_and_extra(tmp_path):
+    evidence = tmp_path/'evidence'
+    audit = tmp_path/'audit'
+    evidence.mkdir()
+    audit.mkdir()
+    data = evidence/'raw.json'
+    data.write_bytes(b'original')
+    ledger = audit/'ALETHEIA_V513_SHA256SUMS'
+    ledger.write_text(sha256(data.read_bytes()).hexdigest()+'  ../evidence/raw.json\n')
+    assert verify(tmp_path)['passed']==1
+    data.write_bytes(b'altered')
+    assert verify(tmp_path)['failed']==1
+    data.rename(evidence/'extra')
+    result = verify(tmp_path)
+    assert result['missing']==result['extra']==1
+    ledger.write_text('a'*64+'  ../evidence/../outside\n')
+    with pytest.raises(ValueError,match='unsafe'):
+        verify(tmp_path)
+
+
+@pytest.mark.parametrize('wall_step',[-4167,4167])
+def test_feed_uses_monotonic_deadline_despite_wall_steps(wall_step):
+    from contextlib import asynccontextmanager
+    from dorothy.research.microstructure.feed import capture
+
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    clock.start()
+    clock.started = replace(clock.started,monotonic_ns=clock.started.monotonic_ns-7_199_750*NS_MS)
+    time.step(0,wall=wall_step)
+    received = []
+    stepped = []
+
+    @asynccontextmanager
+    async def connector(_):
+        raise ConnectionResetError()
+        yield
+
+    def tick():
+        time.step(100)
+        stepped.append(time.tick)
+        return False
+
+    async def collect():
+        return await asyncio.wait_for(capture(received.extend,seconds=7200,continuous=True,
+            connector=connector,receipt_id='wall-step',products=STAGE2_PRODUCTS,channels=FORMAL_CHANNELS,
+            utc_deadline_ms=clock.utc_ms(clock.started)+7_200_000,settings=CaptureSettings(),
+            limits=STAGE2_SESSION,storage_guard=lambda:None,should_stop=tick,capture_clock=clock),3)
+
+    result=asyncio.run(collect())
+    assert len(stepped)==3 and not result['user_stopped']
+    assert result['admission_closed_clock']['monotonic_ns']-clock.started.monotonic_ns >= 7_200_000*NS_MS
+    assert not clock.safety_stop and clock.status=='LOCAL_WALL_CLOCK_STEP'
+    assert all(frame.received_ms < clock.utc_ms(clock.started)+7_200_000 for frame in received)
+
+
+def test_retry_seals_and_independently_verifies_audit_artifacts(swaps,protocol,monkeypatch):
+    from dorothy.research.microstructure.formal_audit import audit_capture
+    from dorothy.research.microstructure.capture_session import seal, verified
+    from dorothy.research.microstructure.store import Store
+
+    fixture,rules = swaps
+    root = fixture.root.parent/'review'
+    root.mkdir(mode=0o700)
+    audit = root/'audit'
+    audit.mkdir(mode=0o700)
+    store = Store(root/'evidence',create=True)
+    for path in fixture.folder('rules').iterdir():
+        (store.folder('rules')/path.name).write_bytes(path.read_bytes())
+    monkeypatch.setattr('dorothy.research.microstructure.store.shutil.disk_usage',
+                        lambda _:SimpleNamespace(free=45*GIB))
+    time = SimulatedTime()
+    clock = CaptureClock(time.source,ClockPolicy(),time.calibrate())
+    cfg = CaptureSettings()
+    binding = bind(protocol)
+    provenance = {'capture_name':RETRY,'protocol_binding':binding,'runner_sha256':binding['runner_sha256'],
+                  'release_commit':REVISION,'capture_config':capture_profile(cfg,STAGE2_SESSION,
+                  STAGE2_PRODUCTS,FORMAL_CHANNELS,120)} | NETWORK_ROUTE | PAST
+
+    async def collect(writer, **_):
+        first = clock.sample()
+        receive = clock.utc_ms(first)
+        ack = replace(msg('trades-all',0),origin='PUBLIC',ordinal=1,received_ms=receive,timing=clock.stamp(first))
+        row = replace(trade(0,12),origin='PUBLIC',ordinal=2,received_ms=receive,timing=clock.stamp(first))
+        writer((ack,row))
+        time.step(7_200_000)
+        return {'frames':2,'received_frames':2,'written_frames':2}
+
+    with store.writer():
+        result = run_capture(store,rules=rules,errors={},network=Network(),seconds=7200,
+            products=STAGE2_PRODUCTS,channels=FORMAL_CHANNELS,limits=STAGE2_SESSION,
+            cfg=cfg,provenance=provenance,capture_run=collect,capture_clock=clock)
+    summary = audit_capture(store,result['session_id'],audit,clock_after={'status':'TRUSTED'})
+    package = verify(root)
+    assert package['passed'] > 70 and sum(package[k] for k in ('extra','missing','failed','unsafe'))==0
+    assert summary['clock_integrity_pass'] and not summary['recovery_drill_pass']
+    assert not summary['research_data_quality_pass'] and summary['validation_eligibility']=='INELIGIBLE'
+    assert summary['runner_seconds']==7200
+    assert len(verified(audit/'SEGMENT_INVENTORY.json')['body']['segments'])==60
+    assert verified(audit/'RECOVERY_PROOF_DEPTH.json')['body']['status']=='NOT_RUN'
+    assert (audit/'CLOCK_CALIBRATION_LOG.jsonl').read_text().count('\n')==1
+    assert (audit/'WRITER_RECEIPTS.jsonl').read_text().count('\n')==1
+    with pytest.raises(ValueError, match='immutable'):
+        seal(audit/'SESSION_MANIFEST.json',{})

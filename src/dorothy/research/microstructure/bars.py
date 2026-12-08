@@ -29,7 +29,9 @@ def coverage(events, symbol, *, ordered=False):
             receipts.append(max(receipts[-1], observed))
     for row in events if ordered else chronological(events):
         session = row['session']
-        when = row['event_ms']
+        when = row.get('event_ms')
+        if when is None:
+            continue
         payload = row['payload']
         if row['kind'] == 'connection' and row['status'] in TRADE_RECOVERY_CONTROLS:
             channel = payload.get('channel')
@@ -108,7 +110,9 @@ def aggregate(events, symbol, start_ms, end_ms, seconds, *, as_of_ms):
     by_bucket = defaultdict(list)
     rejected = set()
     for row in eligible:
-        when = row['event_ms']
+        when = row.get('event_ms')
+        if when is None:
+            continue
         if row['kind'] != 'trade' or row['symbol'] != symbol or not start_ms <= when < end_ms:
             continue
         bucket = when - when % width

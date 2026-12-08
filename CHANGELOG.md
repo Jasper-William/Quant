@@ -1,5 +1,10 @@
 # 变更记录
 
+## 2026-12-08 · ALETHEIA V5.1.3 时钟完整性
+
+- 正式 001 重跑使用 500 ms 工程时钟守卫、多样本 OKX 校准、单调时钟截止和独立休眠检测。原始墙钟、交易所时间及派生 UTC 分开存证。
+- 时钟异常保留原始行情并隔离研究质量。Depth 与 Trade 按历史计划串行演练，要求双合约持久化恢复证据。运行与数据验收分别记录，冻结协议和 95% 覆盖门槛沿用。
+
 ## 2026-12-08 · ALETHEIA 正式采集网络线路政策
 
 - 永久采用 `NETWORK_ROUTE_POLICY=UNRESTRICTED`、`NETWORK_ROUTE_IDENTITY=NOT_REQUIRED` 和 `NETWORK_ROUTE_AUDIT=WAIVED_BY_USER`。启动依据已发布的代码、冻结协议、磁盘、Writer 和交易权限检查。

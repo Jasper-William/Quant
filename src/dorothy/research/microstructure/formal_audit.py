@@ -10,6 +10,7 @@ from .bars import INTERVALS, VERIFIED, coverage
 from .capture_policy import MAX_READER_BATCHES, STAGE2_SESSION
 from .capture_session import inspect_session, seal
 from .export_inventory import seal_inventory
+from .formal_binding import NETWORK_ROUTE
 from .feed import FORMAL_CHANNELS
 from .store import canonical, read, silver_rows
 
@@ -163,7 +164,13 @@ def audit_capture(store, session_id, audit, *, clock_after):
                   and (proof['recovered'].get(gap['event_id']) != gap['evidence_receipt']
                        or (gap['evidence_receipt'], gap['symbol'], gap['channel']) not in proof['verified'])]
     written_frames = sum(receipt['frames'] for _, receipt in receipts)
+    received_frames = capture.get('received_frames')
+    public_frames = checks['frame_counts'].get('public_frames', 0)
+    accounted_public = public_frames + capture.get('auxiliary_shed_count', 0) + capture.get('unadmitted_frames', 0)
+    unaccounted_public = None if received_frames is None else received_frames-accounted_public
     checks.update(file_count=len(files), bytes=byte_count, out_of_bounds_rows=integrity['out_of_bounds_rows'],
+                  received_public_frames=received_frames, durable_public_frames=public_frames,
+                  unaccounted_public_frames=unaccounted_public,
                   unproved_recoveries=bad_proofs, segment_frames=sum(segment['frames'] for segment in segments),
                   receipt_frames=written_frames, missing_segment_receipts=sorted(stored_keys-set(segment_receipts)),
                   repeated_segment_receipts=len(segment_receipts)-len(set(segment_receipts)))
@@ -178,20 +185,27 @@ def audit_capture(store, session_id, audit, *, clock_after):
         'provider_denials', 'storage_stop_reason', 'user_stopped', 'limit_reached', 'feed_failed',
         'admission_drain_timeout', 'unwritten_storage_frames', 'unadmitted_frames'))
     raw_complete = (not early_stop and status == 'PASS' and len(segments) == 60
+                    and unaccounted_public in (None, 0)
                     and session['finished_ms'] >= end and end-start == STAGE2_SESSION.seconds*1000
                     and capture.get('elapsed_monotonic_seconds', 0) >= STAGE2_SESSION.seconds
-                    and all(row['subscription_acks'] and row['rows'] for row in channel_metrics.values()))
+                    and all(row['subscription_acks'] and row['valid_rows'] for row in channel_metrics.values()))
     quality = (raw_complete and not capture.get('open_gaps')
                and all((row['percent'] or 0) >= ENGINEERING_MIN_COVERAGE_PERCENT for row in coverage_metrics))
+    no_data = not any(row['valid_rows'] for row in channel_metrics.values())
+    route = {key: plan['provenance'][key] for key in NETWORK_ROUTE if key in plan['provenance']}
+    if not route:
+        route = {'route_identity':plan['provenance'].get('route_identity')}
     summary = {
         'session_id':session_id, 'utc_start':utc(start), 'utc_end_exclusive':utc(end),
         'planned_seconds':(end-start)/1000, 'observed_seconds':max(0, (min(session['finished_ms'],end)-start)/1000),
         'runner_seconds':capture.get('elapsed_monotonic_seconds'), 'segment_count':len(segments),
         'session_status':session['status'], 'reason':session['reason'],
-        'raw_capture_status':'FORMAL_RAW_CAPTURE_COMPLETE' if raw_complete else 'PARTIAL' if receipts else 'BLOCKED',
+        'raw_capture_status':('FORMAL_RAW_CAPTURE_COMPLETE' if raw_complete else
+                              'NO_DATA' if no_data and session['status'] != 'BLOCKED' else
+                              'PARTIAL' if receipts else 'BLOCKED'),
         'integrity_status':status,
         'quality_status':'RESEARCH_DATA_QUALITY_PASS' if quality else 'BLOCKED',
-        'trading':'DISABLED', 'route_identity':plan['provenance']['route_identity'],
+        'trading':'DISABLED', **route,
     }
     seal(audit/'EXECUTION_MANIFEST.json', summary | {'provenance':plan['provenance'], 'capture':capture,
                                                     'clock_postflight':clock_after})
@@ -207,9 +221,10 @@ def audit_capture(store, session_id, audit, *, clock_after):
                  f"计划窗口 {summary['utc_start']} 至 {summary['utc_end_exclusive']}（右端排除）。",
                  f"记录的单调时钟时长 {summary['runner_seconds']} 秒，分段 {len(segments)} 个。", '']
         if mode == 'formal':
-            lines += [f"收到 {capture.get('received_frames')} 帧，已持久化 {written_frames} 帧（含控制记录）。",
+            lines += [f"收到 {received_frames} 个公共帧，落盘 {public_frames} 个公共帧，未对账 {unaccounted_public} 个。",
+                      f"含控制记录落盘 {written_frames} 帧。",
                       f"文件 {len(files):,} 个，原始目录 {byte_count:,} 字节。",
-                      f"网络身份 `{summary['route_identity']}`。"]
+                      "网络线路策略 " + " / ".join(f"`{value}`" for value in route.values() if value) + "。"]
         else:
             lines += ['|合约|秒|有效格|计划格|严格逐笔|覆盖率|','|---|---:|---:|---:|---:|---:|']
             lines += [f"|{row['symbol']}|{row['seconds']}|{row['covered']}|{row['planned']}|"

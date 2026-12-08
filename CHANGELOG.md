@@ -1,5 +1,10 @@
 # 变更记录
 
+## 2026-12-08 · ALETHEIA 正式采集网络线路政策
+
+- 永久采用 `NETWORK_ROUTE_POLICY=UNRESTRICTED`、`NETWORK_ROUTE_IDENTITY=NOT_REQUIRED` 和 `NETWORK_ROUTE_AUDIT=WAIVED_BY_USER`。启动依据已发布的代码、冻结协议、磁盘、Writer 和交易权限检查。
+- OKX 公共连接保留自动重连和原始缺口。恢复超过原诊断时限时继续重连，并在会话与质量证据中记载。缺少有效行情时将结果标为 `NO_DATA` 或 `PARTIAL`。
+
 ## 2026-12-08 · ALETHEIA MM03-A 正式采集绑定
 
 - 正式采集入口校验冻结协议的原始字节、父配置、运行器身份及 UTC 窗口。启动清单持久化并回读验证后才进入行情接收。保持回溯性修订的研究准入状态。

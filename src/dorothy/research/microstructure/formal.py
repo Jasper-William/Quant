@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 import json
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import platform
 import re
 import shutil
@@ -13,39 +14,21 @@ from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import psutil
-from websockets.exceptions import InvalidStatus, WebSocketException
+from websockets.exceptions import InvalidStatus
 
 from ...core import Settings, lock
-from ...quant.micro.network import network_code
+from ...quant.micro.network import Network, network_code
 from ..forward.ledger import private_root
-from .capture_policy import MAX_READER_BATCHES, STAGE2_PRODUCTS, STAGE2_SEGMENT_SECONDS, STAGE2_SESSION
+from .capture_policy import (MAX_READER_BATCHES, STAGE2_PRODUCTS, STAGE2_SEGMENT_SECONDS,
+                             STAGE2_SESSION, StorageSafetyStop)
 from .capture_session import capture_profile, run_capture, seal, verified
 from .cli import CONFIG, SAFETY, refresh_rules
 from .feed import (AGGREGATED_TRADE, BUSINESS, FORMAL_CHANNELS, PUBLIC, PUBLIC_CHANNELS,
                    TRADE, CaptureSettings, MarketREST, capture, connect, subscriptions, utc_ms)
-from .formal_binding import CAPTURE, load_binding
-from .formal_route import RouteBlocked, RouteVerifier, VERIFIED_ROUTE
+from .formal_binding import CAPTURE, NETWORK_ROUTE, load_binding
 from .store import SCHEMA, SILVER, Stage2CaptureBudget, Store, canonical, checksum
-
-class RoutedREST(MarketREST):
-    """Retain the socket address of each response long enough to verify the route."""
-    connection = None
-
-    def _client(self):
-        client = super()._client()
-        client.event_hooks['response'].append(self.record_socket)
-        return client
-
-    def record_socket(self, response):
-        stream = response.extensions.get('network_stream')
-        self.connection = (str(response.request.url), stream.get_extra_info('client_addr') if stream else None)
-
-    def verify_latest(self, route):
-        if self.connection is None:
-            raise RouteBlocked('MM03_OKX_CONNECTION_ROUTE_UNPROVEN')
-        route.verify_socket(*self.connection)
-
 
 def verify_revision(repo, expected):
     if not re.fullmatch(r'[0-9a-f]{40}', expected):
@@ -99,7 +82,7 @@ def clock_snapshot(rest):
     offset = server - (sent+received)//2
     return {'exchange_server_ms': server, 'local_sent_ms': sent, 'local_received_ms': received,
             'rtt_ms': rtt, 'estimated_server_minus_local_ms':offset,
-            'status':'PASS' if abs(offset) < 3000 and rtt < 6000 else 'BLOCKED'}
+            'status':'OBSERVED'}
 
 
 async def public_preflight(connector):
@@ -158,11 +141,23 @@ def ensure_new_capture(collection):
             raise ValueError('MM03_FORMAL_CAPTURE_ALREADY_STARTED')
 
 
-def error_code(error, *, proxied=True):
-    if isinstance(error, ExceptionGroup):
-        return next((str(item) for item in error.exceptions if isinstance(item,RouteBlocked)),
-                    network_code(error,proxied=proxied))
-    return str(error) if isinstance(error,RouteBlocked) else network_code(error,proxied=proxied)
+def clock_diagnostic(rest):
+    try:
+        return clock_snapshot(rest)
+    except (ValueError, OSError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
+        return {'status':'UNAVAILABLE', 'reason':network_code(exc)}
+
+
+async def retry_instrument_rules(rest, missing, pending):
+    while missing:
+        await asyncio.sleep(15)
+        for symbol in sorted(missing):
+            try:
+                observation = await asyncio.to_thread(rest.get, 'instrument', symbol)
+            except (ValueError, OSError, httpx.HTTPError):
+                continue
+            pending.put((symbol, observation))
+            missing.remove(symbol)
 
 
 def main(argv=None):
@@ -171,8 +166,6 @@ def main(argv=None):
     parser.add_argument('--runner-sha256', required=True)
     parser.add_argument('--protocol-file', type=Path, required=True)
     parser.add_argument('--protocol-sha256', required=True)
-    parser.add_argument('--proxy-controller')
-    parser.add_argument('--expected-exit-ip')
     parser.add_argument('--settings-home', type=Path, required=True)
     parser.add_argument('--historical-sessions', type=Path)
     parser.add_argument('--historical-session-id')
@@ -183,17 +176,15 @@ def main(argv=None):
         verify_revision(repo, args.release_sha)
         binding = load_binding(args.protocol_file,args.protocol_sha256,CONFIG,revision=args.release_sha,
                                runner=__file__,runner_digest=args.runner_sha256,raw_allowed=not any(SAFETY.values()))
-        route = RouteVerifier(args.proxy_controller,args.expected_exit_ip)
-        route_proof = route.preflight()
     except (ValueError, RuntimeError) as exc:
         print(json.dumps({'state':'BLOCKED','reason':str(exc)},ensure_ascii=False),flush=True)
         return 2
     history = historical_reference(args.historical_sessions, args.historical_session_id, args.historical_manifest_sha256)
     storage = Settings(home=args.settings_home, load_secrets=False).storage.resolve(strict=True)
     check_other_collectors()
-    network = route.network
+    network = Network(proxy_mode='system', allow_direct_fallback=True)
     connector = partial(connect, network=network)
-    rest = RoutedREST(network=network)
+    rest = MarketREST(network=network)
     capture_config = CaptureSettings(queue_size=1024, batch_size=64)
     config = capture_profile(capture_config,STAGE2_SESSION,STAGE2_PRODUCTS,FORMAL_CHANNELS,STAGE2_SEGMENT_SECONDS)
     fingerprints = {'config_sha256': checksum(canonical(config)),
@@ -213,18 +204,40 @@ def main(argv=None):
             start = monotonic()
             signalled = options['should_stop']
             options['should_stop'] = lambda: bool(denied) or signalled()
-            result = await capture(consume, **options)
+            missing = STAGE2_PRODUCTS - rules.keys()
+            pending = SimpleQueue()
+            recovered_rules, rejected_rules = {}, []
+
+            def write(frames):
+                while True:
+                    try:
+                        symbol, observation = pending.get_nowait()
+                    except Empty:
+                        break
+                    try:
+                        recovered_rules[symbol] = consume.record_rule(symbol, observation)
+                    except StorageSafetyStop:
+                        raise
+                    except (ValueError, KeyError):
+                        rejected_rules.append(symbol)
+                return consume(frames)
+
+            refresh = asyncio.create_task(retry_instrument_rules(rest, missing, pending)) if missing else None
+            try:
+                result = await capture(write if refresh else consume, **options)
+            finally:
+                if refresh:
+                    refresh.cancel()
+                    await asyncio.gather(refresh, return_exceptions=True)
             return result | {'elapsed_monotonic_seconds': monotonic()-start,
-                             'provider_denials': denied.copy()}
+                             'provider_denials': denied.copy(), 'recovered_rule_receipts':recovered_rules,
+                             'rejected_rule_refreshes':rejected_rules}
 
         @asynccontextmanager
         async def routed(url):
             try:
-                async with route.connect(connector,url) as socket:
+                async with connector(url) as socket:
                     yield socket
-            except RouteBlocked as exc:
-                denied.append(str(exc))
-                raise
             except InvalidStatus as exc:
                 if exc.response.status_code in (403, 451):
                     denied.append(exc.response.status_code)
@@ -232,33 +245,21 @@ def main(argv=None):
 
         with store.writer():
             budget = Stage2CaptureBudget(store.root, 60)
-            try:
-                if reason := budget.stop_reason():
-                    raise ValueError(reason)
-                with rest:
-                    rules, errors = refresh_rules(store, rest, STAGE2_PRODUCTS)
-                    if set(rules) != STAGE2_PRODUCTS or errors:
-                        raise ValueError('required public instrument rules unavailable')
-                    rest.verify_latest(route)
-                    clock = clock_snapshot(rest)
-                    rest.verify_latest(route)
-                if clock['status'] != 'PASS':
-                    raise ValueError('exchange clock quality gate blocked')
-                public = asyncio.run(public_preflight(routed))
-            except (ValueError, OSError, WebSocketException, ExceptionGroup) as exc:
-                seal(audit/'preflight.json', {'state':'BLOCKED', 'error_type':type(exc).__name__,
-                     'reason':error_code(exc), 'route_identity':'NOT_VERIFIED'})
+            if reason := budget.stop_reason():
+                seal(audit/'preflight.json', {'state':'BLOCKED', 'reason':reason} | NETWORK_ROUTE)
                 print(f'BLOCKED {audit}', flush=True)
                 return 2
+            rules, errors = refresh_rules(store, rest, STAGE2_PRODUCTS)
+            clock = clock_diagnostic(rest)
             provenance = fingerprints | {
                 'exchange':'OKX', 'release_commit':args.release_sha,
                 'runner_sha256':binding['runner_sha256'], 'schema':SCHEMA,
                 'reader_max_batches':MAX_READER_BATCHES, 'frozen_protocol_sha256':checksum(CONFIG.read_bytes()),
                 'device':{'system':platform.system(), 'architecture':platform.machine(),
                           'macos':platform.mac_ver()[0], 'python':platform.python_version()},
-                'historical_reference':history, 'public_preflight':public, 'clock_preflight':clock,
+                'historical_reference':history, 'clock_preflight':clock,
                 'capture_name':CAPTURE, 'protocol_binding':binding,
-                'route_identity':VERIFIED_ROUTE, 'route_verification':route_proof,
+                **NETWORK_ROUTE,
                 'trading':SAFETY, 'capture_config':config,
                 'timestamp_rules':{'event':'provider UTC epoch milliseconds',
                     'receive':'local UTC epoch milliseconds', 'available':'verified batch receipt time',
@@ -274,10 +275,7 @@ def main(argv=None):
                 connector=routed, capture_run=runtime, segment_observer=segment_update)
         from .formal_audit import audit_capture
 
-        try:
-            clock_after = clock_snapshot(rest)
-        except (ValueError, OSError):
-            clock_after = {'status':'UNAVAILABLE'}
+        clock_after = clock_diagnostic(rest)
         try:
             summary = audit_capture(store, result['session_id'], audit, clock_after=clock_after)
         except (ValueError, OSError, KeyError) as exc:

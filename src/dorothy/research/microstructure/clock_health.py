@@ -70,9 +70,11 @@ class ClockSource:
         return Reading(wall, (before+self.monotonic())//2, continuous)
 
 
-def calibrate(rest, source, policy, anchor=None):
+def calibrate(rest, source, policy, anchor=None, *, before_sample=None):
     samples = []
     for _ in range(policy.probe_count):
+        if before_sample is not None:
+            before_sample()
         start = source.read()
         try:
             text = rest.get('time', 'BTC-USDT').rows[0]['ts']
@@ -108,8 +110,11 @@ def calibrate(rest, source, policy, anchor=None):
         status = 'TRUSTED'
         if max(spread,jumped,suspended) > policy.max_error_ms:
             status = 'LOCAL_CLOCK_OFFSET'
-        elif abs(median(walls)) > policy.max_error_ms or uncertainty > policy.max_error_ms:
+        elif abs(median(walls)) > policy.max_error_ms:
             status = 'LOCAL_CLOCK_OFFSET'
+        elif uncertainty > policy.max_error_ms:
+            status = 'CLOCK_CALIBRATION_UNAVAILABLE'
+            body['reason'] = 'UNCERTAINTY_EXCEEDS_POLICY'
         body.update(offset_ms=offset,uncertainty_ms=uncertainty,wall_offset_ms=median(walls),
                     spread_ms=spread,status=status)
     digest = sha256(json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()

@@ -12,7 +12,6 @@ assert.equal(base.pathname,'/terminal');
 assert.ok(!base.username && !base.password && !base.search && !base.hash);
 const home = process.env.DOROTHY_TERMINAL_TEST_HOME;
 assert.ok(home,'An isolated test home is required');
-const profile = await mkdtemp(join(tmpdir(),'dorothy-browser-'));
 const output = process.env.DOROTHY_TERMINAL_CAPTURE_DIR;
 const useArchive = process.env.DOROTHY_TERMINAL_REAL_FIXTURE === '1';
 const password = (await readFile(join(home,'.env'),'utf8')).split('\n')
@@ -22,9 +21,10 @@ const browser = process.env.DOROTHY_CHROME_BIN ||
     .find(path=>existsSync(path));
 assert.ok(browser,'Chromium or Chrome is required');
 const args = ['--headless=new','--no-first-run','--disable-background-networking','--no-proxy-server','--disable-extensions','--disable-sync',
-  '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile];
-if (process.env.GITHUB_ACTIONS==='true' && process.platform==='linux') args.push('--no-sandbox');
-const chrome = spawn(browser,[...args,'about:blank'],{stdio:'ignore'});
+  '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0'];
+if (process.env.GITHUB_ACTIONS==='true' && process.platform==='linux') {
+  args.push('--no-sandbox','--disable-dev-shm-usage');
+}
 const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(fn,description,seconds=12) {
   const end=Date.now()+seconds*1000;
@@ -37,9 +37,30 @@ async function until(fn,description,seconds=12) {
   throw new Error('Browser validation did not complete: '+description);
 }
 
+async function launchBrowser() {
+  const failures = [];
+  for (let attempt=1; attempt<=2; attempt++) {
+    const profile = await mkdtemp(join(tmpdir(),'dorothy-browser-'));
+    const chrome = spawn(browser,[...args,'--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+    let spawnError;
+    chrome.once('error', error=>{spawnError=error.code || error.name;});
+    const deadline = Date.now()+25000;
+    while (!spawnError && chrome.exitCode===null && chrome.signalCode===null && Date.now()<deadline) {
+      // Chrome can create the file before it finishes writing the port.
+      const value = await readFile(join(profile,'DevToolsActivePort'),'utf8').catch(()=> '');
+      const port = value.split('\n')[0].trim();
+      if (/^\d+$/.test(port) && Number(port)>0 && Number(port)<=65535) return {chrome,port};
+      await delay(200);
+    }
+    failures.push(spawnError || chrome.exitCode || chrome.signalCode || 'debug port timeout');
+    chrome.kill();
+  }
+  throw new Error('Chrome did not expose a DevTools port: '+failures.join(', '));
+}
+
 let ws;
+const {chrome,port} = await launchBrowser();
 try {
-  const port = (await until(()=>readFile(join(profile,'DevToolsActivePort'),'utf8'),'browser debug port')).split('\n')[0];
   const tab = await until(async () => {
     const targets = await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
     return targets.find(target => target.type === 'page' && target.url === 'about:blank');

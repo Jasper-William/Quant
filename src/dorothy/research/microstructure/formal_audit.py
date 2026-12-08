@@ -8,11 +8,23 @@ from os.path import relpath
 from ...core import atomic_bytes
 from .bars import INTERVALS, VERIFIED, coverage
 from .capture_policy import MAX_READER_BATCHES, STAGE2_SESSION
-from .capture_session import inspect_session, seal
+from .capture_session import inspect_session, seal, verified
 from .feed import FORMAL_CHANNELS
 from .store import canonical, read, silver_rows
 
 ENGINEERING_MIN_COVERAGE_PERCENT = 95
+# This report lists up to 330,000 paths and hashes. It lives outside the
+# acquisition directory and uses a separate ceiling from capture manifests.
+INVENTORY_MAX_BYTES = 128 * 1024**2
+INVENTORY_NAME = 'ALETHEIA_V513_DATASET_INVENTORY.json'
+
+
+def seal_inventory(directory, body):
+    return seal(directory/INVENTORY_NAME, body, max_bytes=INVENTORY_MAX_BYTES)
+
+
+def verify_inventory(directory):
+    return verified(directory/INVENTORY_NAME, max_bytes=INVENTORY_MAX_BYTES)
 
 
 def utc(value):
@@ -194,8 +206,8 @@ def audit_capture(store, session_id, audit, *, clock_after):
     }
     seal(audit/'EXECUTION_MANIFEST.json', summary | {'provenance':plan['provenance'], 'capture':capture,
                                                     'clock_postflight':clock_after})
-    seal(audit/'ALETHEIA_V513_DATASET_INVENTORY.json', summary | {'files':files, 'integrity':checks,
-         'channel_metrics':channel_metrics, 'coverage':coverage_metrics})
+    seal_inventory(audit, summary | {'files':files, 'integrity':checks,
+                   'channel_metrics':channel_metrics, 'coverage':coverage_metrics})
     labels = {'formal': '正式原始采集', 'quality': '数据质量'}
     for mode, name in (('formal','ALETHEIA_V513_FORMAL_CAPTURE_REPORT.md'),
                        ('quality','ALETHEIA_V513_DATA_QUALITY_REPORT.md')):

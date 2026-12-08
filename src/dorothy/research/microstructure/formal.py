@@ -236,9 +236,9 @@ def main(argv=None):
         try:
             summary = audit_capture(store, result['session_id'], audit, clock_after=clock_after)
         except (ValueError, OSError, KeyError) as exc:
-            seal(audit/'integrity-blocked.json', {'session_id':result['session_id'], 'state':'BLOCKED',
+            seal(audit/'audit-blocked.json', {'session_id':result['session_id'], 'state':'BLOCKED',
                  'error_type':type(exc).__name__})
-            print(f'INTEGRITY_BLOCKED {audit}', flush=True)
+            print(f'AUDIT_BLOCKED {audit}', flush=True)
             return 2
         print(json.dumps(summary, ensure_ascii=False), flush=True)
         return 0 if summary['raw_capture_status'] == 'FORMAL_RAW_CAPTURE_COMPLETE' else 2

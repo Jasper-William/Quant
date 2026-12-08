@@ -10,13 +10,15 @@ import pytest
 
 from dorothy.quant.micro.network import Network
 from dorothy.quant.micro.okx import Observation
-from dorothy.research.microstructure.capture_policy import (GIB, MAX_READER_BATCHES, ORDINARY_SESSION, STAGE2_PRODUCTS,
+from dorothy.research.microstructure.capture_policy import (GIB, MANIFEST_MAX_BYTES, MAX_READER_BATCHES,
+                                                             ORDINARY_SESSION, STAGE2_PRODUCTS,
                                                              STAGE2_SESSION, StorageSafetyStop)
-from dorothy.research.microstructure.capture_session import inspect_session, run_capture
+from dorothy.research.microstructure.capture_session import inspect_session, run_capture, seal, verified
 from dorothy.research.microstructure.cli import dispatch
 from dorothy.research.microstructure.feed import BUSINESS, FORMAL_CHANNELS, PUBLIC, CaptureSettings, capture
 from dorothy.research.microstructure.formal import public_preflight
-from dorothy.research.microstructure.formal_audit import audit_capture, interval_coverage
+from dorothy.research.microstructure.formal_audit import (INVENTORY_NAME, audit_capture, interval_coverage,
+                                                        seal_inventory, verify_inventory)
 from dorothy.research.microstructure.store import (CAPTURE_BATCH_FILES, CaptureBudget,
                                                     Stage2CaptureBudget, canonical, checksum)
 
@@ -163,6 +165,18 @@ def test_formal_quality_prefers_complete_strict_stream_and_keeps_gaps_in_denomin
     activity = {(5_000,'trades-all','rejected'), (5_000,'trades','verified')}
     assert interval_coverage(spans, 1, 20_000, 5, activity) == {
         'seconds':5, 'planned':3, 'covered':2, 'strict_trades_all':1, 'missing':1, 'percent':200/3}
+
+
+def test_large_formal_inventory_seals_without_relaxing_session_manifest(tmp_path):
+    files = {'files':[{'path':f'bronze/{index:064x}.jsonl.gz', 'sha256':f'{index:064x}', 'bytes':4096}
+                      for index in range(60_000)]}
+    assert len(canonical(files)) > MANIFEST_MAX_BYTES
+    with pytest.raises(ValueError, match='exceeds the size limit'):
+        seal(tmp_path/'session.json', files)
+    manifest_hash = seal_inventory(tmp_path, files)
+    with pytest.raises(ValueError, match='invalid capture manifest'):
+        verified(tmp_path/INVENTORY_NAME)
+    assert verify_inventory(tmp_path) == {'sha256':manifest_hash, 'body':files}
 
 
 def test_stage2_disk_and_directory_boundaries_are_independent(swaps, monkeypatch):

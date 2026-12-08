@@ -36,11 +36,11 @@ def safe_id(value):
     return value
 
 
-def seal(path, body):
+def seal(path, body, *, max_bytes=MANIFEST_MAX_BYTES):
     serialized = canonical(body)
     record = {'sha256':checksum(serialized), 'body':body}
     payload = canonical(record)
-    if len(payload) > MANIFEST_MAX_BYTES:
+    if len(payload) > max_bytes:
         raise ValueError('capture manifest exceeds the size limit')
     if path.exists() or path.is_symlink():
         raise ValueError('capture manifest is immutable')
@@ -48,8 +48,8 @@ def seal(path, body):
     return record['sha256']
 
 
-def verified(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > MANIFEST_MAX_BYTES:
+def verified(path, *, max_bytes=MANIFEST_MAX_BYTES):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > max_bytes:
         raise ValueError('invalid capture manifest')
     value = json.loads(path.read_bytes())
     if value['sha256'] != checksum(canonical(value['body'])):

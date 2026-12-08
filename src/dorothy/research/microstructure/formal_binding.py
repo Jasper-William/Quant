@@ -9,6 +9,9 @@ import re
 PROTOCOL = 'MM03-A-V1.0.0'
 DECISION = 'ALETHEIA-MM03A-FORMAL-001'
 CAPTURE = 'ALETHEIA-FORMAL-CAPTURE-001'
+RETRY = CAPTURE+'-RETRY-01'
+RETRY_LINK = {'supersedes_status':'PARTIAL_DATA_QUALITY_BLOCKED',
+              'validation_eligibility':'PENDING_FINAL_AUDIT'}
 PROTOCOL_FILE = 'MM03_A_PROTOCOL_V1.json'
 PROTOCOL_SHA256 = '4556a078d0e0783ebb8ed838ad85cc4bc7c923fb77194ea590db61c3ce63b3ee'
 RETROSPECTIVE = 'RETROSPECTIVE_AMENDMENT_NON_CONFIRMATORY'
@@ -85,8 +88,15 @@ def verify_capture_plan(plan, provenance, config):
     verify_windows(binding['windows'])
     resource = plan['resource']
     limits = config['limits']
+    name = provenance.get('capture_name')
+    if name == RETRY and (not plan.get('clock_guard') or
+                          not re.fullmatch(r'[0-9a-f]{32}',provenance.get('supersedes_session_id','')) or
+                          not re.fullmatch(r'[0-9a-f]{64}',provenance.get('superseded_manifest_sha256','')) or
+                          plan['session_id']==provenance['supersedes_session_id'] or
+                          any(provenance.get(key) != value for key,value in RETRY_LINK.items())):
+        raise ValueError('MM03_RETRY_PLAN_MISMATCH')
     if (binding.get('protocol_sha256') != PROTOCOL_SHA256 or binding.get('decision_id') != DECISION or
-            binding.get('protocol_version') != PROTOCOL or provenance.get('capture_name') != CAPTURE or
+            binding.get('protocol_version') != PROTOCOL or name not in {CAPTURE,RETRY} or
             any(binding.get(key) != value for key, value in POLICY.items()) or
             binding.get('runner_git_sha') != provenance['release_commit'] or
             binding.get('runner_sha256') != provenance['runner_sha256'] or

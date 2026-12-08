@@ -11,8 +11,10 @@ from uuid import uuid4
 from ...core import atomic_bytes
 from ...quant.micro.okx import PRODUCTS
 from ..forward.ledger import private_root
-from .capture_policy import (MANIFEST_MAX_BYTES, MAX_READER_BATCHES, ORDINARY_SESSION, STAGE2_PRODUCTS,
+from .capture_policy import (CLOCK_REVIEW_BYTES, CLOCK_REVIEW_FILES, MANIFEST_MAX_BYTES, MAX_READER_BATCHES,
+                             ORDINARY_SESSION, STAGE2_PRODUCTS,
                              STAGE2_SEGMENT_SECONDS, STAGE2_SESSION, StorageSafetyStop)
+from .clock_health import Reading, UNTRUSTED
 from .events import Normalizer
 from .feed import (FORMAL_CHANNELS, PUBLIC_CHANNELS, TRADE, CaptureSettings, CaptureWriteFailure, Recovery,
                    StreamFault, capture, connect, utc_ms)
@@ -20,9 +22,9 @@ from .formal_binding import verify_capture_plan
 from .store import CaptureBudget, Stage2CaptureBudget, canonical, checksum, read
 
 GAPS = {'DISCONNECTED','INGEST_OVERFLOW','CONTINUITY_BREAK','BOOK_GAP','STALE','CLOCK_SKEW','INVALID_FRAME','OUT_OF_ORDER',
-        'SUBSCRIPTION_ERROR'}
+        'SUBSCRIPTION_ERROR','EXCHANGE_EVENT_TIME_INVALID','RECEIVE_LATENCY_HIGH'} | UNTRUSTED
 DATA = {'VERIFIED','PARTIAL','DEGRADED_DEPTH','AUXILIARY_DEPTH','BOOK_GAP','STALE','CLOCK_SKEW',
-        'PIT_UNPROVEN','OUT_OF_ORDER'}
+        'PIT_UNPROVEN','OUT_OF_ORDER','RECEIVE_LATENCY_HIGH'} | UNTRUSTED
 
 
 def capture_profile(settings, limits, products, channels, segment_seconds):
@@ -161,7 +163,8 @@ class Segments:
 
 def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, products=PRODUCTS,
                 channels=None, max_frames=None, cfg=None, capacity=None, connector=None,
-                clock=utc_ms, capture_run=capture, limits=ORDINARY_SESSION, provenance=None, segment_observer=None):
+                clock=utc_ms, capture_run=capture, limits=ORDINARY_SESSION, provenance=None, segment_observer=None,
+                capture_clock=None, drill=None):
     stage2 = limits is STAGE2_SESSION
     if stage2:
         if (seconds != limits.seconds or segment_seconds != STAGE2_SEGMENT_SECONDS
@@ -186,7 +189,7 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
         raise ValueError('capture rules outside the product universe')
     directory = locations(store,create=True)
     tag = uuid4().hex
-    started = clock()
+    started = capture_clock.start() if capture_clock is not None else clock()
     width, length = int(segment_seconds*1000), int(seconds*1000)
     if length < 1:
         raise ValueError('session is shorter than a millisecond')
@@ -199,7 +202,8 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
                         'batch':cfg.batch_size,'max_frames':max_frames}}
     storage_guard = None
     if stage2:
-        budget = Stage2CaptureBudget(store.root, plan['segments'])
+        reserve = {} if capture_clock is None else {'audit_files':CLOCK_REVIEW_FILES,'audit_bytes':CLOCK_REVIEW_BYTES}
+        budget = Stage2CaptureBudget(store.root, plan['segments'], **reserve)
         storage_guard = budget.stop_reason
         plan['profile'] = limits.name
         plan['data_classification'] = ['FORMAL_RAW_CAPTURE'] if formal else ['PIPELINE_TEST','WARMUP_DATA']
@@ -212,6 +216,8 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
     start_path = directory / (tag+'.start.json')
     bound = formal and 'protocol_binding' in provenance
     if bound:
+        if capture_clock is not None:
+            plan['clock_guard'] = capture_clock.metadata()
         verify_capture_plan(plan,provenance,capture_profile(cfg,limits,products,channels,segment_seconds))
     ident = seal(start_path,plan)
     if bound and verified(start_path) != {'sha256':ident,'body':plan}:
@@ -222,6 +228,7 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
         budget = CaptureBudget(store.root, **({'capacity':capacity} if capacity is not None else {}))
     normalizer = Normalizer(rules, recovery=recovery, independent_trade_channels=formal)
     segments = Segments(store,directory,plan,normalizer,budget,observer=segment_observer)
+    timing = {} if capture_clock is None else {'capture_clock':capture_clock,'drill':drill}
     counters = {}
     outcome, reason = 'BLOCKED', 'MISSING_PRODUCT_RULES'
     try:
@@ -235,7 +242,7 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
                                   clock=clock,utc_deadline_ms=plan['deadline_ms'],
                                   limits=limits,storage_guard=storage_guard,
                                   segment_metrics=segments.telemetry if formal else None,
-                                  connector=connector or partial(connect,network=network)))
+                                  connector=connector or partial(connect,network=network), **timing))
             if counters.get('storage_stop_reason'):
                 outcome = 'PARTIAL' if segments.committed_frames else 'BLOCKED'
                 reason = counters['storage_stop_reason']
@@ -265,15 +272,31 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
             has_evidence = segments.rows or any(item['status'] != 'EMPTY' for item in segments.sealed)
             outcome = 'PARTIAL' if has_evidence else 'BLOCKED'
             reason = 'DURABLE_WRITER_FAILURE'
+    if capture_clock is not None:
+        closed = counters.get('admission_closed_clock')
+        reading = Reading(**closed) if closed is not None else capture_clock.sample()
+        finished = capture_clock.utc_ms(reading)
+        report = capture_clock.report(reading)
+        counters['clock_integrity'] = report
+        counters['elapsed_monotonic_seconds'] = report['monotonic_seconds']
+        if capture_clock.safety_stop or (outcome == 'COMPLETE' and report['monotonic_seconds'] < seconds):
+            outcome, reason = 'PARTIAL', 'MONOTONIC_CAPTURE_INTERRUPTED'
+        elif outcome == 'COMPLETE' and not report['clock_integrity_pass']:
+            outcome, reason = 'PARTIAL', 'CLOCK_UNTRUSTED'
+    else:
+        finished = clock()
     if bound and outcome == 'PARTIAL' and not segments.verified_market_rows:
         outcome = 'NO_DATA'
-    finished = clock()
     while segments.number < plan['segments']:
-        truncated = outcome in {'BLOCKED','FAILED','STOPPED'} or bool(counters.get('storage_stop_reason') or counters.get('provider_denials'))
+        truncated = (outcome in {'BLOCKED','FAILED','STOPPED'}
+                     or reason == 'MONOTONIC_CAPTURE_INTERRUPTED'
+                     or bool(counters.get('storage_stop_reason') or counters.get('provider_denials')))
         segments.rotate(final_ms=finished, interrupted=truncated
                         and plan['start_ms'] + (segments.number+1)*width > finished)
     if outcome == 'COMPLETE' and any(row['status'] != 'COMPLETE' for row in segments.sealed):
-        outcome, reason = 'PARTIAL', 'SEGMENT_GAP_OR_EMPTY'
+        segments_by_status = {item['status'] for item in segments.sealed}
+        specific = 'EMPTY_SEGMENT' if 'EMPTY' in segments_by_status else 'SEGMENT_RECORDED_GAP'
+        outcome, reason = 'PARTIAL', specific if capture_clock is not None else 'SEGMENT_GAP_OR_EMPTY'
     body = {'session_id':tag, 'status':outcome, 'reason':reason, 'start_sha256':ident,'started_ms':started,
             'finished_ms':finished,'capture':counters,'segments':segments.sealed}
     return verified_result(directory, plan, body)

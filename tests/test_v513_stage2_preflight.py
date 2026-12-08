@@ -1,7 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from time import monotonic
@@ -10,13 +9,17 @@ import pytest
 
 from dorothy.quant.micro.network import Network
 from dorothy.quant.micro.okx import Observation
-from dorothy.research.microstructure.capture_policy import (GIB, MAX_READER_BATCHES, ORDINARY_SESSION, STAGE2_PRODUCTS,
+from dorothy.research.microstructure.capture_policy import (GIB, MANIFEST_MAX_BYTES, MAX_READER_BATCHES,
+                                                             ORDINARY_SESSION, STAGE2_PRODUCTS,
                                                              STAGE2_SESSION, StorageSafetyStop)
-from dorothy.research.microstructure.capture_session import inspect_session, run_capture
+from dorothy.research.microstructure.capture_session import inspect_session, run_capture, seal, verified
 from dorothy.research.microstructure.cli import dispatch
 from dorothy.research.microstructure.feed import BUSINESS, FORMAL_CHANNELS, PUBLIC, CaptureSettings, capture
 from dorothy.research.microstructure.formal import public_preflight
+from dorothy.research.microstructure.export_inventory import INVENTORY_NAME, seal_inventory, verify_inventory
 from dorothy.research.microstructure.formal_audit import audit_capture, interval_coverage
+from dorothy.research.microstructure.sealed_export import (EXPORT_INVENTORY, ORIGINAL_LEDGER, ORIGINAL_MANIFEST,
+                                                           export_sealed_capture, parse_ledger, sha256_file)
 from dorothy.research.microstructure.store import (CAPTURE_BATCH_FILES, CaptureBudget,
                                                     Stage2CaptureBudget, canonical, checksum)
 
@@ -131,10 +134,27 @@ def test_formal_capture_separately_subscribes_and_records_both_trade_channels(sw
     summary = audit_capture(store, result['session_id'], audit, clock_after={'status':'fixture'})
     assert summary['raw_capture_status'] == 'PARTIAL' and summary['integrity_status'] == 'PASS'
     assert summary['quality_status'] == 'BLOCKED'
-    inventory = json.loads((audit/'ALETHEIA_V513_DATASET_INVENTORY.json').read_bytes())['body']
+    inventory = verify_inventory(audit)['body']
     assert len(inventory['coverage']) == 8 and len(inventory['channel_metrics']) == 14
     assert inventory['channel_metrics'][f'{SYM}/trades']['messages'] == 1
     assert (audit/'ALETHEIA_V513_SHA256SUMS').is_file()
+    output = tmp_path/'export'
+    derived = export_sealed_capture(store.root, audit, audit, output, session_id=result['session_id'])
+    assert derived['kind'] == 'DERIVED_EXPORT_MANIFEST' and derived['channel_combinations'] == 14
+    assert sha256_file(output/ORIGINAL_MANIFEST) == sha256_file(audit/'SESSION_MANIFEST.json')
+    frozen_ledger = audit/'ALETHEIA_V513_SHA256SUMS'
+    assert (output/ORIGINAL_LEDGER).read_bytes() == frozen_ledger.read_bytes()
+    restored = verify_inventory(output, name=EXPORT_INVENTORY)['body']
+    for field in ('coverage', 'channel_metrics', 'integrity', 'files'):
+        assert restored[field] == inventory[field]
+    for path, digest in parse_ledger((output/'SHA256SUMS').read_bytes()).items():
+        assert sha256_file(output/path) == digest
+    with pytest.raises(FileExistsError):
+        export_sealed_capture(store.root, audit, audit, output, session_id=result['session_id'])
+    frozen_ledger.write_bytes(frozen_ledger.read_bytes()+b'0'*64+b'  absent\n')
+    with pytest.raises(ValueError, match='ledger does not reconcile'):
+        export_sealed_capture(store.root, audit, audit, tmp_path/'invalid', session_id=result['session_id'])
+    assert not (tmp_path/'invalid').exists()
 
 
 def test_formal_preflight_checks_ack_data_and_heartbeat_for_every_subscription():
@@ -163,6 +183,36 @@ def test_formal_quality_prefers_complete_strict_stream_and_keeps_gaps_in_denomin
     activity = {(5_000,'trades-all','rejected'), (5_000,'trades','verified')}
     assert interval_coverage(spans, 1, 20_000, 5, activity) == {
         'seconds':5, 'planned':3, 'covered':2, 'strict_trades_all':1, 'missing':1, 'percent':200/3}
+
+
+def test_large_formal_inventory_seals_without_relaxing_session_manifest(tmp_path):
+    files = {'files':[{'path':f'bronze/{index:064x}.jsonl.gz', 'sha256':f'{index:064x}', 'bytes':4096}
+                      for index in range(60_000)]}
+    assert len(canonical(files)) > MANIFEST_MAX_BYTES
+    with pytest.raises(ValueError, match='exceeds the size limit'):
+        seal(tmp_path/'session.json', files)
+    manifest_hash = seal_inventory(tmp_path, files)
+    root = verified(tmp_path/INVENTORY_NAME)
+    assert root['sha256'] == manifest_hash and 'files' not in root['body']
+    pages = root['body']['inventory_layout']['pages']
+    assert len(pages) == 6 and all((tmp_path/page['path']).stat().st_size <= MANIFEST_MAX_BYTES for page in pages)
+    assert verify_inventory(tmp_path)['body']['files'] == files['files']
+    (tmp_path/pages[-1]['path']).unlink()
+    with pytest.raises(ValueError, match='invalid capture manifest'):
+        verify_inventory(tmp_path)
+
+
+def test_exact_manifest_limit_and_inventory_duplicates(tmp_path):
+    overhead = len(canonical({'sha256':'0'*64, 'body':{'padding':''}}))
+    boundary = {'padding':'x'*(MANIFEST_MAX_BYTES-overhead)}
+    seal(tmp_path/'limit.json', boundary)
+    assert (tmp_path/'limit.json').stat().st_size == MANIFEST_MAX_BYTES
+    assert verified(tmp_path/'limit.json')['body'] == boundary
+    with pytest.raises(ValueError, match='exceeds the size limit'):
+        seal(tmp_path/'above.json', {'padding':boundary['padding']+'x'})
+    entry = {'path':'bronze/example', 'sha256':'0'*64, 'bytes':1}
+    with pytest.raises(ValueError, match='duplicate inventory'):
+        seal_inventory(tmp_path, {'files':[entry, entry]})
 
 
 def test_stage2_disk_and_directory_boundaries_are_independent(swaps, monkeypatch):

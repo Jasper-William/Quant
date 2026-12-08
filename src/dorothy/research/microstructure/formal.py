@@ -2,7 +2,6 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import asdict
 from functools import partial
 import json
 from pathlib import Path
@@ -12,23 +11,40 @@ import shutil
 import subprocess
 from time import monotonic
 from types import SimpleNamespace
-from urllib.request import getproxies
 from uuid import uuid4
 
 import psutil
 from websockets.exceptions import InvalidStatus, WebSocketException
 
 from ...core import Settings, lock
-from ...quant.micro.network import Network, network_code
+from ...quant.micro.network import network_code
 from ..forward.ledger import private_root
 from .capture_policy import MAX_READER_BATCHES, STAGE2_PRODUCTS, STAGE2_SEGMENT_SECONDS, STAGE2_SESSION
-from .capture_session import run_capture, seal, verified
+from .capture_session import capture_profile, run_capture, seal, verified
 from .cli import CONFIG, SAFETY, refresh_rules
 from .feed import (AGGREGATED_TRADE, BUSINESS, FORMAL_CHANNELS, PUBLIC, PUBLIC_CHANNELS,
                    TRADE, CaptureSettings, MarketREST, capture, connect, subscriptions, utc_ms)
+from .formal_binding import CAPTURE, load_binding
+from .formal_route import RouteBlocked, RouteVerifier, VERIFIED_ROUTE
 from .store import SCHEMA, SILVER, Stage2CaptureBudget, Store, canonical, checksum
 
-ROUTE_IDENTITY = 'WAIVED_BY_USER / UNVERIFIED'
+class RoutedREST(MarketREST):
+    """Retain the socket address of each response long enough to verify the route."""
+    connection = None
+
+    def _client(self):
+        client = super()._client()
+        client.event_hooks['response'].append(self.record_socket)
+        return client
+
+    def record_socket(self, response):
+        stream = response.extensions.get('network_stream')
+        self.connection = (str(response.request.url), stream.get_extra_info('client_addr') if stream else None)
+
+    def verify_latest(self, route):
+        if self.connection is None:
+            raise RouteBlocked('MM03_OKX_CONNECTION_ROUTE_UNPROVEN')
+        route.verify_socket(*self.connection)
 
 
 def verify_revision(repo, expected):
@@ -136,34 +152,56 @@ def check_other_collectors():
             continue
 
 
+def ensure_new_capture(collection):
+    for path in collection.glob('*/evidence/sessions/*.start.json'):
+        if verified(path)['body'].get('provenance',{}).get('capture_name') == CAPTURE:
+            raise ValueError('MM03_FORMAL_CAPTURE_ALREADY_STARTED')
+
+
+def error_code(error, *, proxied=True):
+    if isinstance(error, ExceptionGroup):
+        return next((str(item) for item in error.exceptions if isinstance(item,RouteBlocked)),
+                    network_code(error,proxied=proxied))
+    return str(error) if isinstance(error,RouteBlocked) else network_code(error,proxied=proxied)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release-sha', required=True)
+    parser.add_argument('--runner-sha256', required=True)
+    parser.add_argument('--protocol-file', type=Path, required=True)
+    parser.add_argument('--protocol-sha256', required=True)
+    parser.add_argument('--proxy-controller')
+    parser.add_argument('--expected-exit-ip')
     parser.add_argument('--settings-home', type=Path, required=True)
     parser.add_argument('--historical-sessions', type=Path)
     parser.add_argument('--historical-session-id')
     parser.add_argument('--historical-manifest-sha256')
     args = parser.parse_args(argv)
     repo = CONFIG.parents[2]
-    verify_revision(repo, args.release_sha)
-    if any(SAFETY.values()):
-        raise RuntimeError('the formal public runner requires trading to be disabled')
+    try:
+        verify_revision(repo, args.release_sha)
+        binding = load_binding(args.protocol_file,args.protocol_sha256,CONFIG,revision=args.release_sha,
+                               runner=__file__,runner_digest=args.runner_sha256,raw_allowed=not any(SAFETY.values()))
+        route = RouteVerifier(args.proxy_controller,args.expected_exit_ip)
+        route_proof = route.preflight()
+    except (ValueError, RuntimeError) as exc:
+        print(json.dumps({'state':'BLOCKED','reason':str(exc)},ensure_ascii=False),flush=True)
+        return 2
     history = historical_reference(args.historical_sessions, args.historical_session_id, args.historical_manifest_sha256)
     storage = Settings(home=args.settings_home, load_secrets=False).storage.resolve(strict=True)
     check_other_collectors()
-    modes = getproxies()
-    network = Network(proxy_mode='system' if modes.get('https') or modes.get('http') else 'disabled')
+    network = route.network
     connector = partial(connect, network=network)
-    rest = MarketREST(network=network)
+    rest = RoutedREST(network=network)
     capture_config = CaptureSettings(queue_size=1024, batch_size=64)
-    config = {'capture':asdict(capture_config), 'limits':asdict(STAGE2_SESSION),
-              'channels':sorted(FORMAL_CHANNELS), 'products':sorted(STAGE2_PRODUCTS),
-              'segment_seconds':STAGE2_SEGMENT_SECONDS, 'reader_max_batches':MAX_READER_BATCHES}
+    config = capture_profile(capture_config,STAGE2_SESSION,STAGE2_PRODUCTS,FORMAL_CHANNELS,STAGE2_SEGMENT_SECONDS)
     fingerprints = {'config_sha256': checksum(canonical(config)),
                     'schema_fingerprint': checksum(canonical({key:str(value) for key,value in SILVER.items()}))}
     with lock(SimpleNamespace(storage=storage), name='aletheia-v513-formal-okx'):
         check_other_collectors()
         collection = private_root(storage/'aletheia-v513-formal', create=True)
+        ensure_new_capture(collection)
         if shutil.disk_usage(collection).free < STAGE2_SESSION.free_bytes:
             raise RuntimeError('STAGE2_DISK_FREE_FLOOR')
         folder = private_root(collection/uuid4().hex, create=True)
@@ -182,8 +220,11 @@ def main(argv=None):
         @asynccontextmanager
         async def routed(url):
             try:
-                async with connector(url) as socket:
+                async with route.connect(connector,url) as socket:
                     yield socket
+            except RouteBlocked as exc:
+                denied.append(str(exc))
+                raise
             except InvalidStatus as exc:
                 if exc.response.status_code in (403, 451):
                     denied.append(exc.response.status_code)
@@ -194,27 +235,31 @@ def main(argv=None):
             try:
                 if reason := budget.stop_reason():
                     raise ValueError(reason)
-                rules, errors = refresh_rules(store, rest, STAGE2_PRODUCTS)
-                if set(rules) != STAGE2_PRODUCTS or errors:
-                    raise ValueError('required public instrument rules unavailable')
-                clock = clock_snapshot(rest)
+                with rest:
+                    rules, errors = refresh_rules(store, rest, STAGE2_PRODUCTS)
+                    if set(rules) != STAGE2_PRODUCTS or errors:
+                        raise ValueError('required public instrument rules unavailable')
+                    rest.verify_latest(route)
+                    clock = clock_snapshot(rest)
+                    rest.verify_latest(route)
                 if clock['status'] != 'PASS':
                     raise ValueError('exchange clock quality gate blocked')
-                public = asyncio.run(public_preflight(connector))
+                public = asyncio.run(public_preflight(routed))
             except (ValueError, OSError, WebSocketException, ExceptionGroup) as exc:
                 seal(audit/'preflight.json', {'state':'BLOCKED', 'error_type':type(exc).__name__,
-                     'reason':network_code(exc, proxied=network.proxy_mode != 'disabled'),
-                     'route_identity': ROUTE_IDENTITY})
+                     'reason':error_code(exc), 'route_identity':'NOT_VERIFIED'})
                 print(f'BLOCKED {audit}', flush=True)
                 return 2
             provenance = fingerprints | {
                 'exchange':'OKX', 'release_commit':args.release_sha,
-                'runner_sha256':checksum(Path(__file__).read_bytes()), 'schema':SCHEMA,
+                'runner_sha256':binding['runner_sha256'], 'schema':SCHEMA,
                 'reader_max_batches':MAX_READER_BATCHES, 'frozen_protocol_sha256':checksum(CONFIG.read_bytes()),
                 'device':{'system':platform.system(), 'architecture':platform.machine(),
                           'macos':platform.mac_ver()[0], 'python':platform.python_version()},
                 'historical_reference':history, 'public_preflight':public, 'clock_preflight':clock,
-                'route_identity':ROUTE_IDENTITY, 'trading':SAFETY, 'capture_config':config,
+                'capture_name':CAPTURE, 'protocol_binding':binding,
+                'route_identity':VERIFIED_ROUTE, 'route_verification':route_proof,
+                'trading':SAFETY, 'capture_config':config,
                 'timestamp_rules':{'event':'provider UTC epoch milliseconds',
                     'receive':'local UTC epoch milliseconds', 'available':'verified batch receipt time',
                     'window':'start inclusive, end exclusive'},
@@ -236,9 +281,9 @@ def main(argv=None):
         try:
             summary = audit_capture(store, result['session_id'], audit, clock_after=clock_after)
         except (ValueError, OSError, KeyError) as exc:
-            seal(audit/'integrity-blocked.json', {'session_id':result['session_id'], 'state':'BLOCKED',
+            seal(audit/'audit-blocked.json', {'session_id':result['session_id'], 'state':'BLOCKED',
                  'error_type':type(exc).__name__})
-            print(f'INTEGRITY_BLOCKED {audit}', flush=True)
+            print(f'AUDIT_BLOCKED {audit}', flush=True)
             return 2
         print(json.dumps(summary, ensure_ascii=False), flush=True)
         return 0 if summary['raw_capture_status'] == 'FORMAL_RAW_CAPTURE_COMPLETE' else 2

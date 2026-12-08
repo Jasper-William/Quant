@@ -15,6 +15,8 @@ RETROSPECTIVE = 'RETROSPECTIVE_AMENDMENT_NON_CONFIRMATORY'
 BOUNDS = ('2026-11-24', '2026-12-08', '2026-12-22', '2027-01-19')
 KEYS = ('train_start_utc', 'validation_start_utc', 'holdout_start_utc', 'holdout_end_utc')
 SPLITS = ('Training', 'Validation', 'Holdout')
+NETWORK_ROUTE = {'NETWORK_ROUTE_POLICY':'UNRESTRICTED', 'NETWORK_ROUTE_IDENTITY':'NOT_REQUIRED',
+                 'NETWORK_ROUTE_AUDIT':'WAIVED_BY_USER'}
 POLICY = {'capture_purpose':'RAW_MARKET_DATA_CAPTURE', 'preregistration_valid':False,
           'preregistration_status':RETROSPECTIVE, 'confirmatory_research_admission':'BLOCKED'}
 
@@ -89,7 +91,7 @@ def verify_capture_plan(plan, provenance, config):
             binding.get('runner_git_sha') != provenance['release_commit'] or
             binding.get('runner_sha256') != provenance['runner_sha256'] or
             provenance['capture_config'] != config or
-            provenance.get('route_identity') != 'VERIFIED_TAIWAN_IEPL_03_GLOBAL' or
+            any(provenance.get(key) != value for key, value in NETWORK_ROUTE.items()) or
             plan['products'] != config['products'] or plan['channels'] != config['channels'] or
             plan['deadline_ms']-plan['start_ms'] != limits['seconds']*1000 or
             plan['segment_ms'] != config['segment_seconds']*1000 or

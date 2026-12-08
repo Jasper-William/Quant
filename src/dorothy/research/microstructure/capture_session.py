@@ -73,8 +73,14 @@ class Segments:
         self.rows = []
         self.sealed = []
         self.committed_frames = 0
+        self.verified_market_rows = 0
         self.telemetry = {}
         self.observer = observer
+
+    def record_rule(self, symbol, observation):
+        rule = self.store.save_rule(symbol, observation, budget=self.budget)
+        self.normalizer.rules[symbol] = rule
+        return rule.digest
 
     def index(self, received):
         elapsed = received - self.plan['start_ms']
@@ -111,7 +117,10 @@ class Segments:
         if not frames:
             return
         key = self.store.batch(frames, self.normalizer, budget=self.budget, timings=timings)
-        self.rows.append((key, json.loads(read(self.store.folder('receipts'), '.json', key))))
+        receipt = json.loads(read(self.store.folder('receipts'), '.json', key))
+        self.rows.append((key, receipt))
+        self.verified_market_rows += sum(receipt['statuses'].get(state, 0)
+                                         for state in ('VERIFIED', 'AUXILIARY_DEPTH'))
         self.committed_frames += len(frames)
 
     def rotate(self, *, final_ms=None, interrupted=False):
@@ -219,7 +228,7 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
         if storage_guard is not None and (initial_stop := storage_guard()):
             reason = initial_stop
             counters['storage_stop_reason'] = reason
-        elif set(rules) == set(products):
+        elif bound or set(rules) == set(products):
             counters = asyncio.run(capture_run(segments,seconds=seconds,receipt_id=tag,max_frames=max_frames,
                                   recovery=recovery,proxy_mode=network.proxy_mode,products=products,channels=channels,
                                   settings=cfg,should_stop=signal.exists,continuous=True,
@@ -230,6 +239,8 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
             if counters.get('storage_stop_reason'):
                 outcome = 'PARTIAL' if segments.committed_frames else 'BLOCKED'
                 reason = counters['storage_stop_reason']
+            elif bound and counters.get('provider_denials'):
+                outcome, reason = 'PARTIAL', 'PUBLIC_PROVIDER_DENIAL'
             elif counters.get('user_stopped'):
                 outcome, reason = 'STOPPED', 'STOP_REQUESTED'
             elif counters.get('limit_reached'):
@@ -238,6 +249,8 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
                 outcome, reason = 'PARTIAL', 'WRITER_ADMISSION_DRAIN_TIMEOUT'
             elif counters.get('feed_failed'):
                 outcome, reason = 'PARTIAL', 'STREAM_ATTEMPTS_EXHAUSTED'
+            elif bound and not segments.verified_market_rows:
+                outcome, reason = 'NO_DATA', 'NO_VALID_PUBLIC_MARKET_ROWS'
             elif counters.get('open_gaps'):
                 outcome, reason = 'PARTIAL', 'OPEN_FEED_GAPS'
             elif counters.get('frames',0) == 0:
@@ -252,9 +265,11 @@ def run_capture(store, *, rules, errors, network, seconds, segment_seconds=120, 
             has_evidence = segments.rows or any(item['status'] != 'EMPTY' for item in segments.sealed)
             outcome = 'PARTIAL' if has_evidence else 'BLOCKED'
             reason = 'DURABLE_WRITER_FAILURE'
+    if bound and outcome == 'PARTIAL' and not segments.verified_market_rows:
+        outcome = 'NO_DATA'
     finished = clock()
     while segments.number < plan['segments']:
-        truncated = outcome in {'BLOCKED','FAILED','STOPPED'} or bool(counters.get('storage_stop_reason'))
+        truncated = outcome in {'BLOCKED','FAILED','STOPPED'} or bool(counters.get('storage_stop_reason') or counters.get('provider_denials'))
         segments.rotate(final_ms=finished, interrupted=truncated
                         and plan['start_ms'] + (segments.number+1)*width > finished)
     if outcome == 'COMPLETE' and any(row['status'] != 'COMPLETE' for row in segments.sealed):

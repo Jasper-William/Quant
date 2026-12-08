@@ -1,4 +1,8 @@
+import asyncio
 import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,13 +10,14 @@ import httpx
 import pytest
 
 from dorothy.quant.micro.network import Network
-from dorothy.research.microstructure import formal, formal_binding, formal_route
+from dorothy.quant.micro.okx import Observation
+from dorothy.research.microstructure import formal, formal_binding
 from dorothy.research.microstructure.capture_policy import GIB, STAGE2_PRODUCTS, STAGE2_SESSION
 from dorothy.research.microstructure.capture_session import capture_profile, inspect_session, run_capture, seal, verified
-from dorothy.research.microstructure.feed import FORMAL_CHANNELS, CaptureSettings
-from dorothy.research.microstructure.store import canonical, checksum
+from dorothy.research.microstructure.feed import FORMAL_CHANNELS, CaptureSettings, capture
+from dorothy.research.microstructure.store import canonical, checksum, read, silver_rows
 
-from test_v51_microstructure import T, storage
+from test_v51_microstructure import SYM, T, instrument, msg, storage, trade
 from test_v513_stage2_preflight import swaps
 
 REVISION = 'a'*40
@@ -87,17 +92,49 @@ def test_protocol_structure_rejected_even_with_matching_fixture_hash(protocol,ed
         bind(protocol,protocol.rewrite())
 
 
-def test_formal_cli_blocks_before_store_without_route(protocol, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize('offline',[False,True])
+def test_formal_cli_starts_without_route_evidence(protocol, monkeypatch, tmp_path, capsys, offline):
     monkeypatch.setattr(formal,'verify_revision',lambda *_: None)
+    monkeypatch.setattr(formal,'check_other_collectors',lambda: None)
     monkeypatch.setattr(formal,'CONFIG',protocol.parent)
+    monkeypatch.setattr(formal,'Settings',lambda **_:SimpleNamespace(storage=tmp_path))
+    (tmp_path/'metadata').mkdir()
+    monkeypatch.setattr('dorothy.research.microstructure.store.shutil.disk_usage',
+                        lambda _:SimpleNamespace(free=35*GIB))
+
+    def time_response(*_):
+        if offline:
+            raise httpx.ConnectTimeout('test credential should stay private')
+        return {'status':'OBSERVED','rtt_ms':12000,'estimated_server_minus_local_ms':5000}
+
+    def refresh(*_):
+        return {}, {symbol:'URL_REDACTED' for symbol in STAGE2_PRODUCTS}
+
+    monitored = []
+
+    async def collect(_consume, **options):
+        monitored.append(options)
+        return {'frames':0, 'reconnects':1,'written_frames':0}
+
+    monkeypatch.setattr(formal,'clock_snapshot',time_response)
+    monkeypatch.setattr(formal,'refresh_rules',refresh)
+    monkeypatch.setattr(formal,'capture',collect)
     assert formal.main(['--release-sha',REVISION,'--runner-sha256',checksum(Path(formal.__file__).read_bytes()),
                         '--protocol-file',str(protocol.path),'--protocol-sha256',protocol.digest,
-                        '--settings-home',str(tmp_path/'never-created')])==2
-    assert json.loads(capsys.readouterr().out)['reason']=='MM03_ROUTE_EVIDENCE_REQUIRED'
-    assert not (tmp_path/'never-created').exists()
+                        '--settings-home',str(tmp_path)])==2
+    assert len(monitored)==1 and monitored[0]['seconds']==7200
+    preflight, = tmp_path.glob('aletheia-v513-formal/*/audit/preflight.json')
+    result = verified(preflight)['body']
+    assert result['state']=='PASS'
+    assert all(result['provenance'][key]==value for key,value in formal_binding.NETWORK_ROUTE.items())
+    assert result['provenance']['clock_preflight']['status']==('UNAVAILABLE' if offline else 'OBSERVED')
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert summary['raw_capture_status']==summary['session_status']=='NO_DATA'
+    assert summary['NETWORK_ROUTE_AUDIT']=='WAIVED_BY_USER'
+    assert 'credential' not in preflight.read_text()
 
 
-@pytest.mark.parametrize('corrupt',[False,True])
+@pytest.mark.parametrize('corrupt',[None,'limit','route'])
 def test_bound_start_plan_is_validated_and_frozen_before_feed(protocol,monkeypatch,swaps,corrupt):
     store,rules = swaps
     monkeypatch.setattr('dorothy.research.microstructure.store.shutil.disk_usage',
@@ -107,9 +144,11 @@ def test_bound_start_plan_is_validated_and_frozen_before_feed(protocol,monkeypat
     profile = capture_profile(cfg,STAGE2_SESSION,STAGE2_PRODUCTS,FORMAL_CHANNELS,120)
     provenance = {'capture_name':formal_binding.CAPTURE,'protocol_binding':binding,
                   'runner_sha256':binding['runner_sha256'],'release_commit':REVISION,
-                  'route_identity':formal_route.VERIFIED_ROUTE,'capture_config':profile}
-    if corrupt:
+                  'capture_config':profile} | formal_binding.NETWORK_ROUTE
+    if corrupt=='limit':
         profile['limits']['max_files'] -= 1
+    if corrupt=='route':
+        provenance['NETWORK_ROUTE_AUDIT'] = 'PASS'
     plans = []
 
     async def collector(_write, **options):
@@ -138,60 +177,84 @@ def test_bound_start_plan_is_validated_and_frozen_before_feed(protocol,monkeypat
     assert 'secret' not in canonical(recovered['plan']).decode()
 
 
-def test_route_requires_controller_identity_and_exact_live_socket(monkeypatch):
-    loopback = 'http://127.0.0.1:1234'
-    monkeypatch.setattr('dorothy.quant.micro.network.getproxies',lambda:{'https':loopback})
-    monkeypatch.setattr(formal_route,'listener_pid',lambda _port:11)
-    route = formal_route.RouteVerifier('http://127.0.0.1:1235','8.8.8.8')
-    responses = {'/configs':{'mode':'global'},'/proxies':{'proxies':{'GLOBAL':{'now':formal_route.NODE}}},
-                 '/connections':{'connections':[{'metadata':{'host':'ws.okx.com','sourcePort':'4321'},
-                                                 'chains':[formal_route.NODE,'GLOBAL']}]}}
-    monkeypatch.setattr(route,'query',responses.__getitem__)
-    route.verify_socket('wss://ws.okx.com/ws/v5/public',('127.0.0.1',4321))
-    with pytest.raises(formal_route.RouteBlocked,match='MM03_OKX_CONNECTION_ROUTE_UNPROVEN'):
-        route.verify_socket('wss://ws.okx.com/ws/v5/public',('127.0.0.1',9999))
-    responses['/configs']['mode'] = 'rule'
-    with pytest.raises(formal_route.RouteBlocked,match='MM03_PROXY_MODE_MISMATCH'):
-        route.current_selection()
+def test_late_rule_receipt_preserves_unknown_earlier_market_rows(protocol,monkeypatch,swaps):
+    store, _ = swaps
+    monkeypatch.setattr('dorothy.research.microstructure.store.shutil.disk_usage',
+                        lambda _:SimpleNamespace(free=35*GIB))
+    cfg = CaptureSettings()
+    recorded = T+2000
+    row = instrument()
+    payload = canonical({'data':[row]})
+    observation = Observation('https://www.okx.com/api/v5/public/instruments',
+        datetime.fromtimestamp(recorded/1000,timezone.utc),checksum(payload),(row,),payload)
+    binding = bind(protocol)
+    provenance = {'capture_name':formal_binding.CAPTURE,'protocol_binding':binding,
+                  'runner_sha256':binding['runner_sha256'],'release_commit':REVISION,
+                  'capture_config':capture_profile(cfg,STAGE2_SESSION,STAGE2_PRODUCTS,FORMAL_CHANNELS,120)
+                  } | formal_binding.NETWORK_ROUTE
+
+    async def collector(writer, **_):
+        writer((replace(msg('trades-all',0),origin='PUBLIC'),))
+        initial_files = writer.budget.files
+        digest = writer.record_rule(SYM, observation)
+        assert store.rule(digest).receipt_ms==recorded and writer.budget.files==initial_files+1
+        writer(tuple(replace(frame,origin='PUBLIC') for frame in (trade(1500,1),trade(2200,2))))
+        return {'frames':3,'written_frames':3,'recovered_rule_receipts':{SYM:digest}}
+
+    with store.writer():
+        result = run_capture(store,rules={},errors={},network=Network(),seconds=7200,products=STAGE2_PRODUCTS,
+            channels=FORMAL_CHANNELS,limits=STAGE2_SESSION,cfg=cfg,provenance=provenance,
+            clock=iter((T,T+7_200_000)).__next__,capture_run=collector)
+    assert result['status']=='PARTIAL'
+    observations = {}
+    for _, receipt in store.receipts():
+        for event in silver_rows(read(store.folder('silver'),'.parquet',receipt['silver'])):
+            if event['kind']=='trade':
+                observations[event['event_ms']] = event['status']
+    assert observations=={T+1500:'PIT_UNPROVEN',T+2200:'VERIFIED'}
 
 
-def test_route_controller_credentials_are_not_persisted(monkeypatch):
-    with pytest.raises(formal_route.RouteBlocked,match='MM03_ROUTE_CONFIGURATION_INVALID'):
-        formal_route.RouteVerifier('http://user:fixture-password@127.0.0.1:1235','8.8.8.8')
-    rest = formal.RoutedREST(network=Network())
-    response = httpx.Response(200,request=httpx.Request('GET','https://www.okx.com/api/v5/public/time'),
-                              extensions={'network_stream':SimpleNamespace(get_extra_info=lambda _:('127.0.0.1',1234))})
-    rest.record_socket(response)
-    assert rest.connection==('https://www.okx.com/api/v5/public/time',('127.0.0.1',1234))
+def test_public_feed_retries_after_recording_formal_recovery_timeout():
+    from time import monotonic
+
+    attempts = []
+    control = []
+    started = monotonic()
+
+    @asynccontextmanager
+    async def unavailable(url):
+        attempts.append(url)
+        raise ConnectionResetError()
+        yield
+
+    def collect(frames):
+        control.extend(json.loads(frame.raw) for frame in frames)
+
+    async def run():
+        return await asyncio.wait_for(capture(collect, connector=unavailable,
+            seconds=7200, clock=lambda:T+int((monotonic()-started)*1000),
+            receipt_id='route-waiver', products=STAGE2_PRODUCTS, channels=FORMAL_CHANNELS,
+            continuous=True, limits=STAGE2_SESSION, utc_deadline_ms=T+7_200_000,
+            storage_guard=lambda:None, should_stop=lambda:monotonic()-started > .75,
+            settings=CaptureSettings(recovery_seconds=.05,max_attempts=2)), 3)
+
+    result = asyncio.run(run())
+    assert len(attempts) >= 9 and result['user_stopped'] and not result['feed_failed']
+    assert result['open_gaps']==6
+    assert all(gap['gap_classification']=='OPEN' and gap['recovery_deadline_exceeded']
+               and gap['gap_end_ms'] is None for gap in result['recovery_gaps'])
+    assert sum(record.get('capture_status')=='FEED_RECOVERY_DEADLINE' for record in control)==6
 
 
-def test_route_requires_expected_exit_even_with_matching_controller(monkeypatch):
-    monkeypatch.setattr('dorothy.quant.micro.network.getproxies',lambda:{'https':'http://127.0.0.1:1234'})
-    monkeypatch.setattr(formal_route,'listener_pid',lambda _:11)
-    route = formal_route.RouteVerifier('http://127.0.0.1:1235','8.8.8.8')
-    monkeypatch.setattr(route,'current_selection',lambda:None)
+def test_unrestricted_network_preserves_tls_and_existing_system_proxy(monkeypatch):
+    from dorothy.quant.micro import network
 
-    snapshot = 'ip=8.8.8.8\nloc=TW\n'
-
-    class Client:
-        def __init__(self, *, proxy, trust_env, timeout):
-            assert proxy == 'http://127.0.0.1:1234' and trust_env is False
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            pass
-
-        def get(self,url,*,follow_redirects):
-            assert follow_redirects is False
-            return httpx.Response(200,text=snapshot,request=httpx.Request('GET',url))
-
-    monkeypatch.setattr(formal_route.httpx,'Client',Client)
-    assert route.preflight()['egress_matches_pinned_provider_ip']
-    snapshot = 'ip=1.1.1.1\nloc=TW\n'
-    with pytest.raises(formal_route.RouteBlocked,match='MM03_PROXY_EXIT_MISMATCH'):
-        route.preflight()
+    monkeypatch.setattr(network,'getproxies',lambda:{'https':'http://127.0.0.1:1234'})
+    selected = Network(proxy_mode='system', allow_direct_fallback=True)
+    assert selected.route('rest')==selected.route('websocket')=='http://127.0.0.1:1234'
+    assert selected.verify_tls
+    monkeypatch.setattr(network,'getproxies',lambda:{})
+    assert selected.route('rest') is None and selected.route('websocket') is None
 
 
 def test_prior_mm03_start_blocks_repeat_and_old_manifest_is_compatible(tmp_path):

@@ -193,6 +193,13 @@ class Stage2CaptureBudget:
         self.files += CAPTURE_BATCH_FILES
         self.batches += 1
 
+    def reserve_rule(self, bytes_needed):
+        reason = self.check(bytes_needed)
+        if reason:
+            raise StorageSafetyStop(reason)
+        self.bytes += bytes_needed
+        self.files += 1
+
     def diagnostic(self):
         free = self.free_bytes()
         warnings = []
@@ -234,7 +241,7 @@ class Store:
     def writer(self):
         return lock(SimpleNamespace(storage=self.root))
 
-    def save_rule(self, symbol, observation):
+    def save_rule(self, symbol, observation, *, budget=None):
         if len(observation.rows) != 1 or checksum(observation.payload) != observation.digest:
             raise ValueError('rule response is ambiguous or corrupt')
         item = {'symbol': symbol, 'source': observation.source, 'raw_sha': observation.digest,
@@ -243,6 +250,8 @@ class Store:
         raw = canonical(item)
         rule = Rule.from_row(symbol, observation.rows[0], receipt_ms=item['received_ms'],
                              digest=checksum(raw))
+        if budget is not None:
+            budget.reserve_rule(len(raw))
         put(self.folder('rules'), '.json', raw)
         return rule
 

@@ -370,8 +370,11 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                         if record is None:
                             continue
                         duration = observed['first_valid_ms'] - record['detected_ms']
-                        if duration > cfg.recovery_seconds * 1000:
+                        late = duration > cfg.recovery_seconds * 1000
+                        if late and not formal:
                             raise StreamFault('RECOVERY_DEADLINE', symbol=key[0])
+                        if late:
+                            await warn_recovery(url, session, record)
                         evidence = {k:v for k,v in record.items() if k != 'monotonic_deadline'}
                         closed = evidence | observed | {'new_generation':session, 'channel':key[1],
                             'reconnect_ms':link_ms, 'gap_end_ms':observed['first_valid_ms'],
@@ -380,8 +383,11 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                         await log(url, session, 'FEED_RECOVERED', **closed)
                         gaps[record['event_id']] = closed
                         open_gaps.pop(key[0])
-                    if any(now >= limit for limit in (entry['monotonic_deadline'] for entry in open_gaps.values())):
-                        raise StreamFault('RECOVERY_DEADLINE')
+                    for record in open_gaps.values():
+                        if now >= record['monotonic_deadline']:
+                            if not formal:
+                                raise StreamFault('RECOVERY_DEADLINE')
+                            await warn_recovery(url, session, record)
                     gap = recovery.take(session)
                     if gap:
                         raise StreamFault('BOOK_SEQUENCE_GAP', symbol=gap)
@@ -484,6 +490,15 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                       **details)
             raise
 
+    async def warn_recovery(url, session, record):
+        if record.get('recovery_deadline_exceeded'):
+            return
+        record.update(recovery_deadline_exceeded=True, monotonic_deadline=float('inf'))
+        event_id = record['event_id']
+        gaps[event_id] |= {'recovery_deadline_exceeded':True, 'validation':'TIMED_OUT',
+                           'new_generation':session}
+        await log(url, session, 'FEED_RECOVERY_DEADLINE', **gaps[event_id])
+
     async def worker(role):
         nonlocal gap_counter
         from websockets.exceptions import WebSocketException
@@ -525,6 +540,10 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                         await log(url, session, 'FEED_RECOVERY_DEADLINE', **gaps[event_id])
                     counters['feed_failed'] = True
                     return
+                if formal:
+                    for record in open_gaps.values():
+                        if loop.time() >= record['monotonic_deadline']:
+                            await warn_recovery(url, session, record)
                 durable = recovery.ready(session)
                 for item in expected:
                     symbol, channel = item['instId'], item['channel']
@@ -551,8 +570,9 @@ async def capture(consume, *, seconds, connector=connect, clock=utc_ms, seed=51,
                     await log(url, session, 'FEED_SUPERVISOR', **record)
                 attempt += 1
                 if attempt % cfg.max_attempts == 0:
-                    await log(url, session, 'FEED_RETRIES_EXHAUSTED', role=role, generation=attempt)
-                    if not open_gaps:
+                    state = 'FEED_RETRY_CYCLE' if formal else 'FEED_RETRIES_EXHAUSTED'
+                    await log(url, session, state, role=role, generation=attempt)
+                    if not formal and not open_gaps:
                         counters['feed_failed'] = True
                         return
                 await asyncio.sleep(min(3, .1 * 2 ** min((attempt - 1) % cfg.max_attempts, 5)

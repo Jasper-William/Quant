@@ -1,7 +1,7 @@
 """Foreground collection of the two registered swaps on public OKX feeds."""
 import argparse
 import asyncio
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from functools import partial
 import json
@@ -236,9 +236,20 @@ def public_clock_calibration(rest, source, policy, anchor=None):
 async def monitor_calibration(rest, session_clock):
     while True:
         await asyncio.sleep(session_clock.policy.recalibrate_seconds)
-        recent = await asyncio.to_thread(public_clock_calibration,rest,session_clock.source,
-                                         session_clock.policy,session_clock)
-        session_clock.update(recent)
+        try:
+            recent = await asyncio.to_thread(public_clock_calibration,rest,session_clock.source,
+                                             session_clock.policy,session_clock)
+            session_clock.update(recent)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Never die silently with the clock still TRUSTED: latch
+            # CLOCK_CALIBRATION_UNAVAILABLE (the quality gate then
+            # necessarily blocks) and leave an anomaly record for the end
+            # manifest. Latching is irreversible, so further recalibration
+            # cannot restore trust; stop instead of spamming anomalies.
+            session_clock.record_calibration_failure(exc)
+            return
 
 
 def main(argv=None):
@@ -257,7 +268,6 @@ def main(argv=None):
     parser.add_argument('--historical-manifest-sha256')
     args = parser.parse_args(argv)
     capture_name = RETRY if args.retry_01 else CAPTURE
-    session_clock = None
     repo = CONFIG.parents[2]
     try:
         verify_revision(repo, args.release_sha)
@@ -276,20 +286,42 @@ def main(argv=None):
     config = capture_profile(capture_config,STAGE2_SESSION,STAGE2_PRODUCTS,FORMAL_CHANNELS,STAGE2_SEGMENT_SECONDS)
     fingerprints = {'config_sha256': checksum(canonical(config)),
                     'schema_fingerprint': checksum(canonical({key:str(value) for key,value in SILVER.items()}))}
-    environment = mac_clock_environment() if args.retry_01 else nullcontext({})
-    with lock(SimpleNamespace(storage=storage), name='aletheia-v513-formal-okx'), environment as system:
-        if args.retry_01:
-            check_paper_processes()
+    collection = private_root(storage/'aletheia-v513-formal', create=True)
+    folder = private_root(collection/uuid4().hex, create=True)
+    audit = private_root(folder/'audit', create=True)
+    store = Store(folder/'evidence', create=True)
+    denied = []
+    try:
+        return _formal_capture(args, capture_name=capture_name, binding=binding, history=history,
+                               storage=storage, collection=collection, network=network,
+                               connector=connector, rest=rest, capture_config=capture_config,
+                               config=config, fingerprints=fingerprints, folder=folder,
+                               audit=audit, store=store, denied=denied)
+    except Exception as exc:
+        # Fail-closed gate failures (macOS environment, paper process,
+        # duplicate capture, disk floor, rule refresh) seal BLOCKED
+        # evidence and return 2 instead of crashing unsealed (P2-3).
+        # Anything after a preflight (PASS or BLOCKED) is sealed re-raises.
+        if (audit/'preflight.json').exists():
+            raise
+        seal(audit/'preflight.json', {'state':'BLOCKED','reason':str(exc),
+                                      'error_type':type(exc).__name__,**NETWORK_ROUTE})
+        print(f'BLOCKED {audit}', flush=True)
+        return 2
+
+
+def _formal_capture(args, *, capture_name, binding, history, storage, collection, network,
+                    connector, rest, capture_config, config, fingerprints, folder, audit,
+                    store, denied):
+    session_clock = None
+    with lock(SimpleNamespace(storage=storage), name='aletheia-v513-formal-okx'), \
+            mac_clock_environment() as system:
+        check_paper_processes()
         check_other_collectors()
-        collection = private_root(storage/'aletheia-v513-formal', create=True)
         ensure_new_capture(collection,capture_name)
         retry = retry_history(collection,args.supersedes_session_id,args.supersedes_manifest_sha256) if args.retry_01 else {}
         if shutil.disk_usage(collection).free < STAGE2_SESSION.free_bytes:
             raise RuntimeError('STAGE2_DISK_FREE_FLOOR')
-        folder = private_root(collection/uuid4().hex, create=True)
-        audit = private_root(folder/'audit', create=True)
-        store = Store(folder/'evidence', create=True)
-        denied = []
 
         async def runtime(consume, **options):
             start = monotonic()
@@ -316,8 +348,7 @@ def main(argv=None):
             tasks = []
             if missing:
                 tasks.append(asyncio.create_task(retry_instrument_rules(rest,missing,pending)))
-            if session_clock is not None:
-                tasks.append(asyncio.create_task(monitor_calibration(MarketREST(network=network),session_clock)))
+            tasks.append(asyncio.create_task(monitor_calibration(MarketREST(network=network),session_clock)))
             try:
                 result = await capture(write if missing else consume, **options)
             finally:
@@ -339,34 +370,46 @@ def main(argv=None):
                 raise
 
         with store.writer():
-            reserve = {'audit_files':CLOCK_REVIEW_FILES,'audit_bytes':CLOCK_REVIEW_BYTES} if args.retry_01 else {}
+            reserve = {'audit_files':CLOCK_REVIEW_FILES,'audit_bytes':CLOCK_REVIEW_BYTES}
             budget = Stage2CaptureBudget(store.root,60,**reserve)
             if reason := budget.stop_reason():
                 seal(audit/'preflight.json', {'state':'BLOCKED', 'reason':reason} | NETWORK_ROUTE)
                 print(f'BLOCKED {audit}', flush=True)
                 return 2
             rules, errors = refresh_rules(store, rest, STAGE2_PRODUCTS)
-            if args.retry_01:
+            # P0-1 unified guard: every formal entry, retry or not, must
+            # pass multi-sample calibration and construct a TRUSTED
+            # CaptureClock before any formal session can start. Any failure
+            # -- policy out of range (P2-3), calibration transport error,
+            # untrusted/stale clock, missing rule evidence, or (retry only)
+            # outside the MM03-A validation window -- seals BLOCKED
+            # preflight evidence and returns 2 without entering run_capture
+            # or producing a session. --retry-01 keeps only its window and
+            # binding semantics; the guard itself has no exception entry.
+            clock = None
+            try:
                 source = ClockSource()
                 policy = ClockPolicy(max_error_ms=args.clock_guard_ms)
                 clock = public_clock_calibration(rest,source,policy)
-                try:
-                    session_clock = CaptureClock(source,policy,clock)
-                    if errors or set(rules) != STAGE2_PRODUCTS:
-                        raise ValueError('MM03_PUBLIC_RULE_EVIDENCE_UNAVAILABLE')
+                session_clock = CaptureClock(source,policy,clock)
+                if errors or set(rules) != STAGE2_PRODUCTS:
+                    raise ValueError('MM03_PUBLIC_RULE_EVIDENCE_UNAVAILABLE')
+                if args.retry_01:
                     dates = binding['windows']['Validation']
                     start = session_clock.utc_ms(session_clock.anchor)
                     epoch = lambda key: int(datetime.fromisoformat(dates[key]).timestamp()*1000)
                     if not epoch('start_utc') <= start <= epoch('end_utc_exclusive')-STAGE2_SESSION.seconds*1000:
                         raise ValueError('MM03_RETRY_OUTSIDE_VALIDATION')
-                except ValueError as exc:
-                    seal(audit/'preflight.json',{'state':'BLOCKED','reason':str(exc),'clock':clock,
-                                                'system':system,**NETWORK_ROUTE})
-                    print(f'BLOCKED {audit}',flush=True)
-                    return 2
-                store.clock = session_clock.availability_ms
-            else:
-                clock = clock_diagnostic(rest)
+                session_clock.sample(poll=True)
+                if session_clock.status != 'TRUSTED':
+                    raise ValueError('formal clock changed before capture start')
+            except Exception as exc:
+                seal(audit/'preflight.json',{'state':'BLOCKED','reason':str(exc),
+                                            'error_type':type(exc).__name__,'clock':clock,
+                                            'system':system,**NETWORK_ROUTE})
+                print(f'BLOCKED {audit}',flush=True)
+                return 2
+            store.clock = session_clock.availability_ms
             provenance = fingerprints | {
                 'exchange':'OKX', 'release_commit':args.release_sha,
                 'runner_sha256':binding['runner_sha256'], 'schema':SCHEMA,
@@ -378,8 +421,7 @@ def main(argv=None):
                 **NETWORK_ROUTE,
                 'trading':SAFETY, 'capture_config':config, 'system_preflight':system,
                 'timestamp_rules':{'event':'provider UTC epoch milliseconds',
-                    'receive':('monotonic anchored UTC with raw wall and calibration evidence'
-                               if session_clock else 'local UTC epoch milliseconds'),
+                    'receive':'monotonic anchored UTC with raw wall and calibration evidence',
                     'available':'verified batch receipt time',
                     'window':'start inclusive, end exclusive'},
                 'file_layout':{'pending_inventory':'sealed receipts and segment references',
@@ -391,7 +433,7 @@ def main(argv=None):
                 seconds=STAGE2_SESSION.seconds, products=STAGE2_PRODUCTS, channels=FORMAL_CHANNELS,
                 cfg=capture_config, limits=STAGE2_SESSION, provenance=provenance,
                 connector=routed, capture_run=runtime, segment_observer=segment_update,
-                capture_clock=session_clock,drill=RecoveryDrill() if session_clock else None)
+                capture_clock=session_clock,drill=RecoveryDrill())
         from .formal_audit import audit_capture
 
         clock_after = clock_diagnostic(rest)

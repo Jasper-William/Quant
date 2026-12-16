@@ -198,6 +198,21 @@ class CaptureClock:
                 'exchange_offset_ms':self.calibration['offset_ms'] if self.calibration is not self.calibrations[0] else 0,
                 'uncertainty_ms':self.calibration['uncertainty_ms'],'status':self.status}
 
+    def record_calibration_failure(self, error):
+        """Latch a recalibration-task failure so trust can never silently persist.
+
+        The anomaly is always appended (even if an earlier anomaly already
+        latched the status, preserving the first cause as ``status`` while
+        keeping this failure in the evidence trail for the end manifest).
+        """
+        reading = self.source.read()
+        self.anomalies.append({'status':'CLOCK_CALIBRATION_UNAVAILABLE','utc_ms':self.utc_ms(reading),
+                               'last_trusted_poll_ns':self.last_poll.monotonic_ns,
+                               'reading':asdict(reading),'error_type':type(error).__name__})
+        if self.status == 'TRUSTED':
+            self.status = 'CLOCK_CALIBRATION_UNAVAILABLE'
+        return self.status
+
     def update(self, calibration):
         self.calibrations.append(calibration)
         if calibration['status'] != 'TRUSTED':

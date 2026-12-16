@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,21 +94,52 @@ def test_protocol_structure_rejected_even_with_matching_fixture_hash(protocol,ed
 
 @pytest.mark.parametrize('offline',[False,True])
 def test_formal_cli_starts_without_route_evidence(protocol, monkeypatch, tmp_path, capsys, offline):
+    # Wave2 001: the non-retry formal entry now passes the same clock guard,
+    # macOS environment gate and rule-evidence standard as --retry-01.
     monkeypatch.setattr(formal,'verify_revision',lambda *_: None)
     monkeypatch.setattr(formal,'check_other_collectors',lambda: None)
+    monkeypatch.setattr(formal,'check_paper_processes',lambda: None)
     monkeypatch.setattr(formal,'CONFIG',protocol.parent)
     monkeypatch.setattr(formal,'Settings',lambda **_:SimpleNamespace(storage=tmp_path))
     (tmp_path/'metadata').mkdir()
     monkeypatch.setattr('dorothy.research.microstructure.store.shutil.disk_usage',
-                        lambda _:SimpleNamespace(free=35*GIB))
+                        lambda _:SimpleNamespace(free=50*GIB))
+
+    @contextmanager
+    def mac_environment():
+        yield {'power':'AC','timed_service':'RUNNING','recent_ntp_observed':True,
+               'sleep_protection':'PROCESS_ASSERTIONS_VERIFIED','paper':'NO_ACTIVE_PROCESS'}
+    monkeypatch.setattr(formal,'mac_clock_environment',mac_environment)
 
     def time_response(*_):
         if offline:
             raise httpx.ConnectTimeout('test credential should stay private')
         return {'status':'OBSERVED','rtt_ms':12000,'estimated_server_minus_local_ms':5000}
 
-    def refresh(*_):
-        return {}, {symbol:'URL_REDACTED' for symbol in STAGE2_PRODUCTS}
+    rules = {symbol:SimpleNamespace(digest='a'*64) for symbol in STAGE2_PRODUCTS}
+    monkeypatch.setattr(formal,'refresh_rules',lambda *_: (rules,{}))
+
+    class GuardedClock:
+        status = 'TRUSTED'
+        safety_stop = False
+        policy = SimpleNamespace(recalibrate_seconds=60)
+        anchor = SimpleNamespace()
+        def __init__(self,*_): pass
+        def sample(self,poll=False): return SimpleNamespace()
+        def utc_ms(self,_reading): return T
+        def availability_ms(self): return T
+        def metadata(self): return {'version':'fixture'}
+        def start(self): return T
+        def report(self,_reading):
+            return {'clock_integrity_pass':True,'status':'TRUSTED','anomalies':[],
+                    'timeline':[],'calibrations':[],'wall_seconds':7200,
+                    'monotonic_seconds':7200}
+    monkeypatch.setattr(formal,'ClockSource',lambda: object())
+    monkeypatch.setattr(formal,'CaptureClock',GuardedClock)
+    monkeypatch.setattr(formal,'public_clock_calibration',
+                        lambda *a,**k:{'status':'TRUSTED','offset_ms':100,
+                                       'uncertainty_ms':11,'samples':[],
+                                       'calibration_id':'d'*64})
 
     monitored = []
 
@@ -117,22 +148,24 @@ def test_formal_cli_starts_without_route_evidence(protocol, monkeypatch, tmp_pat
         return {'frames':0, 'reconnects':1,'written_frames':0}
 
     monkeypatch.setattr(formal,'clock_snapshot',time_response)
-    monkeypatch.setattr(formal,'refresh_rules',refresh)
     monkeypatch.setattr(formal,'capture',collect)
     assert formal.main(['--release-sha',REVISION,'--runner-sha256',checksum(Path(formal.__file__).read_bytes()),
                         '--protocol-file',str(protocol.path),'--protocol-sha256',protocol.digest,
                         '--settings-home',str(tmp_path)])==2
     assert len(monitored)==1 and monitored[0]['seconds']==7200
+    assert monitored[0]['capture_clock'] is not None and monitored[0]['drill'] is not None
     preflight, = tmp_path.glob('aletheia-v513-formal/*/audit/preflight.json')
     result = verified(preflight)['body']
     assert result['state']=='PASS'
     assert all(result['provenance'][key]==value for key,value in formal_binding.NETWORK_ROUTE.items())
-    assert result['provenance']['clock_preflight']['status']==('UNAVAILABLE' if offline else 'OBSERVED')
+    assert result['provenance']['clock_preflight']['status']=='TRUSTED'
+    assert result['provenance']['timestamp_rules']['receive'].startswith('monotonic anchored UTC')
     summary = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert summary['raw_capture_status']==summary['session_status']=='NO_DATA'
     assert summary['NETWORK_ROUTE_AUDIT']=='WAIVED_BY_USER'
+    assert summary['clock_integrity_pass'] and not summary['recovery_drill_pass']
+    assert not summary['research_data_quality_pass']
     assert 'credential' not in preflight.read_text()
-
 
 @pytest.mark.parametrize('corrupt',[None,'limit','route'])
 def test_bound_start_plan_is_validated_and_frozen_before_feed(protocol,monkeypatch,swaps,corrupt):

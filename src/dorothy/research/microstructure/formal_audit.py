@@ -173,7 +173,7 @@ def audit_capture(store, session_id, audit, *, clock_after):
     start, end = plan['start_ms'], plan['deadline_ms']
     capture = session['capture']
     retry = plan['provenance'].get('capture_name') == RETRY
-    if retry and shutil.disk_usage(audit).free < STAGE2_SESSION.free_bytes + CLOCK_REVIEW_BYTES:
+    if shutil.disk_usage(audit).free < STAGE2_SESSION.free_bytes + CLOCK_REVIEW_BYTES:
         raise ValueError('STAGE2_DISK_FREE_FLOOR')
     segments = session['segment_details']
     receipts = store.receipts()
@@ -244,7 +244,7 @@ def audit_capture(store, session_id, audit, *, clock_after):
     feed_pass = not capture.get('open_gaps') and not early_stop and not bad_proofs
     drill_pass = all(capture.get('recovery_drill',{}).get(role,{}).get('status')=='PASS'
                      for role in ('depth','trade')) and not bad_proofs
-    quality = raw_complete and feed_pass and kline_pass and (not retry or (clock_pass and drill_pass))
+    quality = raw_complete and feed_pass and kline_pass and clock_pass and drill_pass
     no_data = not any(row['valid_rows'] for row in channel_metrics.values())
     route = {key: plan['provenance'][key] for key in NETWORK_ROUTE if key in plan['provenance']}
     if not route:
@@ -261,16 +261,16 @@ def audit_capture(store, session_id, audit, *, clock_after):
         'quality_status':'RESEARCH_DATA_QUALITY_PASS' if quality else 'BLOCKED',
         'trading':'DISABLED', **route,
     }
+    summary.update(formal_raw_capture_complete=raw_complete, data_integrity_pass=status=='PASS',
+                   clock_integrity_pass=clock_pass, feed_continuity_pass=feed_pass,
+                   kline_coverage_pass=kline_pass, recovery_drill_pass=drill_pass,
+                   research_data_quality_pass=quality, preregistration_valid=False,
+                   confirmatory_research_admission='BLOCKED', validation_eligibility='INELIGIBLE')
     if retry:
         validation = plan['provenance']['protocol_binding']['windows']['Validation']
         lb, ub = (datetime.fromisoformat(validation[key]).timestamp()*1000
                   for key in ('start_utc','end_utc_exclusive'))
-        summary.update(formal_raw_capture_complete=raw_complete, data_integrity_pass=status=='PASS',
-                       clock_integrity_pass=clock_pass, feed_continuity_pass=feed_pass,
-                       kline_coverage_pass=kline_pass, recovery_drill_pass=drill_pass,
-                       research_data_quality_pass=quality, preregistration_valid=False,
-                       confirmatory_research_admission='BLOCKED',
-                       validation_eligibility='ELIGIBLE' if quality and lb <= start < end <= ub else 'INELIGIBLE')
+        summary['validation_eligibility'] = 'ELIGIBLE' if quality and lb <= start < end <= ub else 'INELIGIBLE'
     seal(audit/'EXECUTION_MANIFEST.json', summary | {'provenance':plan['provenance'], 'capture':capture,
                                                     'clock_postflight':clock_after})
     seal_inventory(audit, summary | {'files':files, 'integrity':checks,
@@ -295,21 +295,19 @@ def audit_capture(store, session_id, audit, *, clock_after):
                       f"{row['strict_trades_all']}|{row['percent']}|" for row in coverage_metrics]
             lines += ['', '未定义的通道时延或缺口阈值为 UNDEFINED。通道状态、重连、持久化及延迟见清单。']
         atomic_bytes(audit/name, ('\n'.join(lines)+'\n').encode())
-    if retry:
-        write_clock_review(store,audit,session=session,receipts=receipts,coverage=coverage_metrics,
-                           channel_metrics=channel_metrics,checks=checks,summary=summary)
+    write_clock_review(store,audit,session=session,receipts=receipts,coverage=coverage_metrics,
+                       channel_metrics=channel_metrics,checks=checks,summary=summary)
     evidence_path = relpath(store.root, audit)
     digests = [f"{file['sha256']}  {evidence_path}/{file['path']}" for file in files]
     for path in sorted(item for item in audit.rglob('*') if item.is_file()):
         with path.open('rb') as stream:
             digests.append(f"{file_digest(stream, 'sha256').hexdigest()}  {path.relative_to(audit).as_posix()}")
     ledger = ('\n'.join(digests)+'\n').encode()
-    if retry:
-        usage = sum(path.stat().st_size for path in audit.rglob('*') if path.is_file())
-        if (usage + len(ledger) > CLOCK_REVIEW_BYTES or
-                usage + len(ledger) + byte_count > STAGE2_SESSION.bytes or
-                len(digests)+1 > STAGE2_SESSION.max_files or
-                shutil.disk_usage(audit).free-len(ledger) < STAGE2_SESSION.free_bytes):
-            raise ValueError('clock review ledger exceeds storage safety limits')
+    usage = sum(path.stat().st_size for path in audit.rglob('*') if path.is_file())
+    if (usage + len(ledger) > CLOCK_REVIEW_BYTES or
+            usage + len(ledger) + byte_count > STAGE2_SESSION.bytes or
+            len(digests)+1 > STAGE2_SESSION.max_files or
+            shutil.disk_usage(audit).free-len(ledger) < STAGE2_SESSION.free_bytes):
+        raise ValueError('clock review ledger exceeds storage safety limits')
     atomic_bytes(audit/'ALETHEIA_V513_SHA256SUMS',ledger)
     return summary

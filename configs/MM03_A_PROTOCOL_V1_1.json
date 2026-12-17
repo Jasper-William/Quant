@@ -1,0 +1,92 @@
+{
+  "version": "MM03-A-V1.1.0",
+  "decision_id": "ALETHEIA-MM03A-REFREEZE-2026-12-17",
+  "decision_date_utc": "2026-12-17",
+  "protocol_status": "FROZEN",
+  "supersedes": {
+    "version": "MM03-A-V1.0.0",
+    "decision_id": "ALETHEIA-MM03A-FORMAL-001",
+    "protocol_file": "MM03_A_PROTOCOL_V1.json",
+    "protocol_sha256": "4556a078d0e0783ebb8ed838ad85cc4bc7c923fb77194ea590db61c3ce63b3ee",
+    "status": "SUPERSEDED",
+    "reason": "Original protocol file was never committed to either repository and could not be uniquely reconstructed (G2 BLOCKED); original validation window voided by owner ruling 2026-12-16 with zero valid days. Superseded by owner refreeze ruling 2026-12-17; historical rulings are retained unchanged."
+  },
+  "parent_protocol": {
+    "version": "V51_SHORT_HORIZON_V1",
+    "file": "configs/v5.1/protocol.json",
+    "file_sha256": "c6ec0fa131b2e8738566d5a920f78d897da070e719cb183e1df1774c34215d21"
+  },
+  "family": "THREE_ALPHA_CANDIDATES_X_TWO_SWAPS",
+  "sample_interval_ms": 30000,
+  "primary_horizon_seconds": 30,
+  "exploratory_horizons_seconds": [
+    5,
+    15,
+    60,
+    300,
+    900
+  ],
+  "lookback_ms": 14460000,
+  "embargo_ms": 900000,
+  "factor_frequency_seconds": 5,
+  "decision_delay_ms": 500,
+  "max_book_age_ms": 1000,
+  "beta_windows": [
+    60,
+    240
+  ],
+  "primary_beta_window": 240,
+  "min_samples": 240,
+  "min_utc_day_blocks": 14,
+  "hac_lag": 20,
+  "bootstrap_reps": 1000,
+  "seed": 51,
+  "family_alpha": 0.05,
+  "expected_direction": "POSITIVE",
+  "primary_trade_channel": "trades-all",
+  "cost_model": "OBSERVED_DEPTH_FINAL_FUNDING_V1",
+  "fee_scenarios_bps": {
+    "low": {
+      "maker": 1,
+      "taker": 3
+    },
+    "middle": {
+      "maker": 2,
+      "taker": 5
+    },
+    "stress": {
+      "maker": 5,
+      "taker": 10
+    }
+  },
+  "window_rule": {
+    "type": "EVENT_TRIGGERED",
+    "trigger_event": "QUALIFICATION_TRIAL_ACCEPTED_AND_DEVICE_REGISTERED_QUALIFIED",
+    "trigger_record_path": "registry/rulings/mm03a-v1.1.0-validation-trigger.json",
+    "anchor": "VALIDATION_START_UTC_MIDNIGHT",
+    "anchor_rule": "validation_start_utc is 00:00:00 UTC on the later of the qualification acceptance date and the qualified registration date recorded in the trigger record; no calendar window dates are fixed in this protocol file",
+    "splits": [
+      {
+        "name": "Training",
+        "offset_days": -14,
+        "calendar_days": 14,
+        "temporal_status": "RETROSPECTIVE"
+      },
+      {
+        "name": "Validation",
+        "offset_days": 0,
+        "calendar_days": 14,
+        "temporal_status": "PROSPECTIVE"
+      },
+      {
+        "name": "Holdout",
+        "offset_days": 14,
+        "calendar_days": 28,
+        "temporal_status": "PROSPECTIVE"
+      }
+    ]
+  },
+  "preregistration_valid": false,
+  "registration_status": "RETROSPECTIVE_TRAINING_PROSPECTIVE_VALIDATION_HOLDOUT",
+  "confirmatory_research_admission": "BLOCKED"
+}

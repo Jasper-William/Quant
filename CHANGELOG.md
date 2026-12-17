@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-17 · ALETHEIA MM03-A 协议重新冻结 V1.1.0
+
+- 所有者裁决 `ALETHEIA-MM03A-REFREEZE-2026-12-17`：原协议文件从未入仓且无法唯一还原（旧 V1.0.0 与旧绑定哈希 `4556a078d0e0783ebb8ed838ad85cc4bc7c923fb77194ea590db61c3ce63b3ee` 保留为 superseded 历史记录），正式换版而非改哈希迁就文件。
+- 新协议 `configs/MM03_A_PROTOCOL_V1_1.json` 入仓，SHA-256 `254de246f71d92e92d087457a83bc223642a25cc224596af4015506d81354a1c`，与 Quant-Macbook 字节一致；父协议研究参数逐字继承，固定日历日期键由事件触发窗口规则替代：验证期在资格试跑验收并登记 qualified 之日开始 14 天，留出期紧随 28 天，训练段为验证前 14 天（回顾性，验证/留出前瞻性，`preregistration_valid=false`，确认性准入保持 BLOCKED）。
+- `formal_binding.py` 更新版本/决策/哈希与触发校验：正式采集在账本触发记录（`registry/rulings/mm03a-v1.1.0-validation-trigger.json`，账本位于 Quant-Macbook）登记并校验通过前 BLOCKED；上游无 registry，正式采集保持 BLOCKED 直至有效触发与设备记录就位。资格试跑走显式 `--qualification-rehearsal` 模式，绑定如实记录 `NOT_TRIGGERED`。
+
 ## 2026-12-08 · ALETHEIA V5.1.3 时钟完整性
 
 - 正式 001 重跑使用 500 ms 工程时钟守卫、多样本 OKX 校准、单调时钟截止和独立休眠检测。原始墙钟、交易所时间及派生 UTC 分开存证。

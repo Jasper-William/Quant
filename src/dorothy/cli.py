@@ -169,7 +169,7 @@ def main():
         print(json.dumps(output,ensure_ascii=False,indent=2,default=str))
         if (args.command=='system' and output.get('status') in {'FAIL','BLOCKED','NOT_TESTED'}
                 or args.command=='research' and args.action=='microstructure'
-                and getattr(args,'micro_action',None) in {'test-rest','test-websocket'} and output.get('ok') is False):
+                and getattr(args,'micro_action',None) in {'test-rest','test-websocket','calibrate-clock'} and output.get('ok') is False):
             raise SystemExit(1)
     except Exception as exc:
         # Exception text may contain a credential-bearing external URL.

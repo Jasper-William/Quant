@@ -1,5 +1,10 @@
 # 变更记录
 
+## 2026-12-18 · ALETHEIA-CAL-CLI-001 时钟校准 CLI 与 REST fallback
+
+- 新增 `microstructure calibrate-clock` 子命令：复用正式 `public_clock_calibration` 路径，整轮校准有界重试（默认 15 次总尝试、间隔 2 秒），每次尝试一行诊断，证据 JSON 原子写入仓库外默认路径 `$HOME/aletheia-calibration-<UTC日期>.json` 且拒绝覆盖；退出码 0 仅当 TRUSTED、|offset_ms|<=500 且写入成功。信任标准与 500ms 守卫未改。
+- OKX 公共时间请求在代理传输失败或网关状态（502/503/504）且 `allow_direct_fallback` 开启时，以全新隔离直连 client（proxy=None、trust_env=False）重试一次，成功后本实例 time 请求粘性直连；TLS 失败不 fallback，其他接口不改路由。弱信号实机复测待所有者环境恢复，合成故障注入不代替实机证据。
+
 ## 2026-12-17 · ALETHEIA MM03-A 协议重新冻结 V1.1.0
 
 - 所有者裁决 `ALETHEIA-MM03A-REFREEZE-2026-12-17`：原协议文件从未入仓且无法唯一还原（旧 V1.0.0 与旧绑定哈希 `4556a078d0e0783ebb8ed838ad85cc4bc7c923fb77194ea590db61c3ce63b3ee` 保留为 superseded 历史记录），正式换版而非改哈希迁就文件。

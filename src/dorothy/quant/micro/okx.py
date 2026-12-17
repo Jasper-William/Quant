@@ -69,10 +69,15 @@ class PublicOKX:
         self.next_call = 0.0
         self.network = network or Network()
         self.client = None
+        # Set only after a proxied time request fails at transport level
+        # and the isolated direct retry succeeds; later time requests on
+        # this instance then go direct first instead of re-hitting a dead
+        # proxy for every calibration sample.  Other kinds never fall back.
+        self._direct_time = False
 
-    def _client(self):
+    def _client(self, *, direct=False):
         settings = self.network
-        route = settings.route('rest')
+        route = None if direct else settings.route('rest')
         return httpx.Client(transport=self.transport, proxy=route, trust_env=False, verify=True,
                             follow_redirects=False, timeout=httpx.Timeout(
                                 connect=settings.connect_timeout, read=settings.read_timeout,
@@ -87,12 +92,37 @@ class PublicOKX:
         self.client = None
 
     def get(self, kind, symbol, *, cursor=None, limit=100, bar='1m'):
+        proxied = bool(self.network.route('rest'))
+        # Direct fallback is deliberately narrow: only the public time
+        # endpoint (the clock-calibration path), only when the operator
+        # opted in via allow_direct_fallback, and only on transport
+        # failure or a gateway status from the proxy path.  TLS failures
+        # never fall back, and no other kind changes route, so other
+        # modules keep their existing network behaviour.
+        eligible = kind == 'time' and proxied and self.network.allow_direct_fallback
+        direct_first = eligible and self._direct_time
         try:
-            return self._get(kind, symbol, cursor=cursor, limit=limit, bar=bar)
-        except httpx.TransportError as exc:
-            raise NetworkFailure(network_code(exc, proxied=bool(self.network.route('rest')))) from None
+            return self._get(kind, symbol, cursor=cursor, limit=limit, bar=bar,
+                             direct=direct_first)
+        except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+            gateway = (isinstance(exc, httpx.HTTPStatusError)
+                       and exc.response.status_code in {502, 503, 504})
+            tls = (isinstance(exc, httpx.TransportError)
+                   and network_code(exc, proxied=proxied).startswith('TLS_'))
+            if not eligible or tls or not (gateway or isinstance(exc, httpx.TransportError)):
+                if isinstance(exc, httpx.TransportError):
+                    raise NetworkFailure(network_code(exc, proxied=proxied)) from None
+                raise
+            try:
+                result = self._get(kind, symbol, cursor=cursor, limit=limit, bar=bar,
+                                   direct=not direct_first)
+            except httpx.TransportError as fallback_exc:
+                raise NetworkFailure(
+                    network_code(fallback_exc, proxied=direct_first)) from None
+            self._direct_time = not direct_first
+            return result
 
-    def _get(self, kind, symbol, *, cursor=None, limit=100, bar='1m'):
+    def _get(self, kind, symbol, *, cursor=None, limit=100, bar='1m', direct=False):
         identity(symbol)
         if kind not in self.endpoints or not 1 <= limit <= 100 or bar not in self.bars:
             raise ValueError('unsupported public request')
@@ -124,7 +154,13 @@ class PublicOKX:
                     milliseconds(cursor)
                 params['after'] = str(cursor)
         url = HOST + self.endpoints[kind]
-        with (nullcontext(self.client) if self.client is not None else self._client()) as client:
+        # A direct request always uses a fresh, isolated client
+        # (proxy=None, trust_env=False): it never inherits the proxied
+        # client's session or connection pool, and it is closed after.
+        opening = (self._client(direct=True) if direct
+                   else nullcontext(self.client) if self.client is not None
+                   else self._client())
+        with opening as client:
             for attempt in range(2):
                 self.wait(max(0, self.next_call-self.clock()))
                 self.next_call = self.clock()+0.5

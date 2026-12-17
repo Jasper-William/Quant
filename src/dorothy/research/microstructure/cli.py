@@ -57,6 +57,15 @@ def add_parser(parent):
                  'network', 'test-rest', 'test-websocket', 'capital-policy'):
         sub.add_parser(name)
     sub.add_parser('stage2-preflight', help='只读显示阶段二限制与本机磁盘状态')
+    p = sub.add_parser('calibrate-clock', help='正式时钟校准，写证据 JSON（TRUSTED 且 |offset|<=500ms 才退出 0）')
+    p.add_argument('--max-attempts', type=int, default=15,
+                   help='最大总尝试次数（整轮校准次数，非额外重试），默认 15')
+    p.add_argument('--retry-interval', type=float, default=2.0,
+                   help='尝试间隔秒数，默认 2')
+    p.add_argument('--timeout', type=float,
+                   help='网络超时秒数（connect/read/write/pool 同值，0.1-30）；默认沿用网络配置')
+    p.add_argument('--output', type=Path,
+                   help='证据 JSON 路径；默认 $HOME/aletheia-calibration-<UTC日期>.json')
     p = sub.add_parser('instruments')
     p.add_argument('--refresh', action='store_true')
     p = sub.add_parser('capture', help='限时前台公共数据采集，Ctrl-C 停止')
@@ -248,8 +257,13 @@ def dispatch(args):
         return policy_summary()
     if mode == 'factors':
         return {'formal': registry(spec), 'exploratory': list(EXPLORATORY), 'research_status': 'DATA_BLOCKED'}
-    network = (load_network(path=args.network_config, overrides={'proxy_mode': args.proxy_mode})
-               if mode in {'network', 'test-rest', 'test-websocket', 'capture', 'capture-session', 'archive', 'paper-funding'}
+    network = (load_network(path=args.network_config, overrides={
+                   'proxy_mode': args.proxy_mode,
+                   'allow_direct_fallback': True if mode == 'calibrate-clock' else None,
+                   **({field: getattr(args, 'timeout', None) for field in
+                       ('connect_timeout', 'read_timeout', 'write_timeout', 'pool_timeout')}
+                      if mode == 'calibrate-clock' else {})})
+               if mode in {'network', 'test-rest', 'test-websocket', 'capture', 'capture-session', 'archive', 'paper-funding', 'calibrate-clock'}
                or (mode == 'instruments' and args.refresh) or (mode == 'build-bars' and args.compare_native)
                else None)
     if mode == 'network':
@@ -258,6 +272,10 @@ def dispatch(args):
         return asyncio.run(probe_websocket(network))
     if mode == 'test-rest':
         return rest_probe(network)
+    if mode == 'calibrate-clock':
+        from .calibration import calibrate_clock
+        return calibrate_clock(network=network, max_attempts=args.max_attempts,
+                               retry_interval=args.retry_interval, output=args.output)
     create = mode in {'capture', 'capture-session', 'instruments', 'preregister', 'archive', 'paper-start'}
     if create and root == default_root():
         root.parent.mkdir(mode=0o700, exist_ok=True)

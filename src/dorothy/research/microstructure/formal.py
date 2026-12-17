@@ -30,7 +30,7 @@ from .cli import CONFIG, SAFETY, refresh_rules
 from .clock_health import CaptureClock, ClockPolicy, ClockSource, calibrate
 from .feed import (AGGREGATED_TRADE, BUSINESS, FORMAL_CHANNELS, PUBLIC, PUBLIC_CHANNELS,
                    TRADE, CaptureSettings, MarketREST, capture, connect, subscriptions, utc_ms)
-from .formal_binding import CAPTURE, NETWORK_ROUTE, RETRY, RETRY_LINK, load_binding
+from .formal_binding import CAPTURE, NETWORK_ROUTE, REHEARSAL, RETRY, RETRY_LINK, load_binding
 from .recovery_drill import RecoveryDrill
 from .store import SCHEMA, SILVER, Stage2CaptureBudget, Store, canonical, checksum
 
@@ -255,6 +255,13 @@ async def monitor_calibration(rest, session_clock):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--retry-01',action='store_true')
+    parser.add_argument('--qualification-rehearsal',action='store_true',
+                        help='qualification trial: explicit rehearsal mode, '
+                             'allowed before the MM03-A validation trigger; '
+                             'never formal capture evidence')
+    parser.add_argument('--trigger-record',type=Path,
+                        help='ledger validation trigger record '
+                             '(default: registry/rulings/mm03a-v1.1.0-validation-trigger.json)')
     parser.add_argument('--supersedes-session-id')
     parser.add_argument('--supersedes-manifest-sha256')
     parser.add_argument('--clock-guard-ms',type=int,default=500)
@@ -267,12 +274,16 @@ def main(argv=None):
     parser.add_argument('--historical-session-id')
     parser.add_argument('--historical-manifest-sha256')
     args = parser.parse_args(argv)
-    capture_name = RETRY if args.retry_01 else CAPTURE
+    capture_name = REHEARSAL if args.qualification_rehearsal else RETRY if args.retry_01 else CAPTURE
     repo = CONFIG.parents[2]
     try:
+        if args.retry_01 and args.qualification_rehearsal:
+            raise ValueError('MM03_REHEARSAL_RETRY_CONFLICT')
         verify_revision(repo, args.release_sha)
         binding = load_binding(args.protocol_file,args.protocol_sha256,CONFIG,revision=args.release_sha,
-                               runner=__file__,runner_digest=args.runner_sha256,raw_allowed=not any(SAFETY.values()))
+                               runner=__file__,runner_digest=args.runner_sha256,raw_allowed=not any(SAFETY.values()),
+                               trigger_record=args.trigger_record,
+                               require_trigger=not args.qualification_rehearsal)
     except (ValueError, RuntimeError) as exc:
         print(json.dumps({'state':'BLOCKED','reason':str(exc)},ensure_ascii=False),flush=True)
         return 2
@@ -418,6 +429,7 @@ def _formal_capture(args, *, capture_name, binding, history, storage, collection
                           'macos':platform.mac_ver()[0], 'python':platform.python_version()},
                 'historical_reference':history, 'clock_preflight':clock,
                 'capture_name':capture_name, 'protocol_binding':binding, **retry,
+                'capture_mode':'QUALIFICATION_REHEARSAL' if capture_name==REHEARSAL else 'FORMAL',
                 **NETWORK_ROUTE,
                 'trading':SAFETY, 'capture_config':config, 'system_preflight':system,
                 'timestamp_rules':{'event':'provider UTC epoch milliseconds',

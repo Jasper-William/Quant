@@ -30,15 +30,37 @@ def protocol(tmp_path, monkeypatch):
     runner = tmp_path/'runner.py'
     runner.write_text('# fixture\n')
     path = tmp_path/formal_binding.PROTOCOL_FILE
-    starts = [day+'T00:00:00+00:00' for day in formal_binding.BOUNDS]
     doc = {'version':formal_binding.PROTOCOL, 'decision_id':formal_binding.DECISION,
-           'parent_protocol':{'version':'PARENT','file_sha256':checksum(parent.read_bytes())},
+           'decision_date_utc':'2026-12-17', 'protocol_status':'FROZEN',
+           'supersedes':{'version':formal_binding.SUPERSEDED_PROTOCOL,
+                         'decision_id':formal_binding.SUPERSEDED_DECISION,
+                         'protocol_file':formal_binding.SUPERSEDED_PROTOCOL_FILE,
+                         'protocol_sha256':formal_binding.SUPERSEDED_PROTOCOL_SHA256,
+                         'status':'SUPERSEDED','reason':'fixture'},
+           'parent_protocol':{'version':'PARENT','file':'configs/v5.1/protocol.json',
+                              'file_sha256':checksum(parent.read_bytes())},
            'min_samples':240,'min_utc_day_blocks':14,
-           'preregistration_valid':False, 'registration_status':formal_binding.RETROSPECTIVE,
-           'confirmatory_research_admission':'BLOCKED',
-           'windows':{name:{'start_utc':starts[i],'end_utc_exclusive':starts[i+1],
-                            'calendar_days':(14,14,28)[i]} for i,name in enumerate(formal_binding.SPLITS)},
-           **dict(zip(formal_binding.KEYS,starts))}
+           'window_rule':json.loads(json.dumps(formal_binding.WINDOW_RULE)),
+           'preregistration_valid':False,
+           'registration_status':formal_binding.REGISTRATION_STATUS,
+           'confirmatory_research_admission':'BLOCKED'}
+    rulings = tmp_path/'registry'/'rulings'
+    devices = tmp_path/'registry'/'devices'
+    rulings.mkdir(parents=True); devices.mkdir(parents=True)
+    trigger = rulings/'mm03a-v1.1.0-validation-trigger.json'
+    record = {'decision_id':formal_binding.DECISION,
+              'protocol_version':formal_binding.PROTOCOL,
+              'trigger_event':formal_binding.TRIGGER_EVENT,
+              'qualified_device':'macbook-air',
+              'qualification_accepted_at_utc':'2026-12-18T03:00:00+00:00',
+              'device_registered_qualified_at_utc':'2026-12-18T04:00:00+00:00',
+              'validation_start_utc':'2026-12-18T00:00:00+00:00',
+              'ruling_reference':'registry/rulings/2026-12-17-protocol-refreeze.md',
+              'registered_by':'fixture'}
+    trigger.write_text(json.dumps(record))
+    device = devices/'macbook-air.json'
+    device.write_text(json.dumps({'device_id':'macbook-air','qualification':'qualified',
+                                  'qualified_at':'2026-12-18T04:00:00+00:00'}))
 
     def rewrite(pin=True):
         path.write_bytes(canonical(doc))
@@ -49,12 +71,13 @@ def protocol(tmp_path, monkeypatch):
 
     digest = rewrite()
     return SimpleNamespace(path=path, parent=parent, runner=runner, doc=doc, rewrite=rewrite, digest=digest,
+                           trigger=trigger, record=record, device=device,
                            runner_digest=checksum(runner.read_bytes()))
 
 
 def bind(protocol, digest=None, **overrides):
     arguments = {'revision':REVISION,'runner':protocol.runner,'runner_digest':protocol.runner_digest,
-                 'raw_allowed':True} | overrides
+                 'raw_allowed':True,'trigger_record':protocol.trigger} | overrides
     return formal_binding.load_binding(protocol.path,digest or protocol.digest,protocol.parent,**arguments)
 
 
@@ -80,11 +103,15 @@ def test_modified_protocol_and_untrusted_digest_are_rejected(protocol):
 
 @pytest.mark.parametrize(('edit','code'), [
     (lambda doc:doc.pop('decision_id'),'MM03_PROTOCOL_FIELDS_INVALID'),
-    (lambda doc:doc['windows'].pop('Validation'),'MM03_WINDOW_MISMATCH'),
-    (lambda doc:doc['windows']['Holdout'].update(end_utc_exclusive='2027-01-20T00:00:00Z'),'MM03_WINDOW_MISMATCH'),
-    (lambda doc:doc['windows']['Validation'].update(start_utc='2026-12-07T00:00:00Z'),'MM03_WINDOW_MISMATCH'),
+    (lambda doc:doc['window_rule']['splits'][1].update(calendar_days=13),'MM03_WINDOW_RULE_MISMATCH'),
+    (lambda doc:doc['window_rule']['splits'][2].update(calendar_days=27),'MM03_WINDOW_RULE_MISMATCH'),
+    (lambda doc:doc['window_rule'].update(trigger_event='MANUAL_DATE'),'MM03_WINDOW_RULE_MISMATCH'),
+    (lambda doc:doc['supersedes'].update(protocol_sha256='0'*64),'MM03_IDENTITY_MISMATCH'),
+    (lambda doc:doc.update(registration_status='PREREGISTERED'),'MM03_PREREGISTRATION_STATUS_MISMATCH'),
+    (lambda doc:doc.update(preregistration_valid=True),'MM03_PREREGISTRATION_STATUS_MISMATCH'),
     (lambda doc:doc.update(confirmatory_research_admission='PASS'),'MM03_PREREGISTRATION_STATUS_MISMATCH'),
     (lambda doc:doc.update(min_samples=1),'MM03_PARENT_PROTOCOL_MISMATCH'),
+    (lambda doc:doc.update(unexpected_key=1),'MM03_PARENT_PROTOCOL_MISMATCH'),
 ])
 def test_protocol_structure_rejected_even_with_matching_fixture_hash(protocol,edit,code):
     edit(protocol.doc)
@@ -149,12 +176,26 @@ def test_formal_cli_starts_without_route_evidence(protocol, monkeypatch, tmp_pat
 
     monkeypatch.setattr(formal,'clock_snapshot',time_response)
     monkeypatch.setattr(formal,'capture',collect)
-    assert formal.main(['--release-sha',REVISION,'--runner-sha256',checksum(Path(formal.__file__).read_bytes()),
-                        '--protocol-file',str(protocol.path),'--protocol-sha256',protocol.digest,
-                        '--settings-home',str(tmp_path)])==2
-    assert len(monitored)==1 and monitored[0]['seconds']==7200
-    assert monitored[0]['capture_clock'] is not None and monitored[0]['drill'] is not None
-    preflight, = tmp_path.glob('aletheia-v513-formal/*/audit/preflight.json')
+    cli = ['--release-sha',REVISION,'--runner-sha256',checksum(Path(formal.__file__).read_bytes()),
+           '--protocol-file',str(protocol.path),'--protocol-sha256',protocol.digest,
+           '--settings-home',str(tmp_path)]
+    # Formal capture is BLOCKED before the validation trigger is registered.
+    assert formal.main(cli)==2 and monitored==[]
+    # Explicit qualification rehearsal may run before the trigger.
+    assert formal.main(cli+['--qualification-rehearsal'])==2
+    assert len(monitored)==1
+    rehearsal_preflight, = tmp_path.glob('aletheia-v513-formal/*/audit/preflight.json')
+    rehearsal = verified(rehearsal_preflight)['body']['provenance']
+    assert rehearsal['capture_name']==formal_binding.REHEARSAL
+    assert rehearsal['capture_mode']=='QUALIFICATION_REHEARSAL'
+    assert rehearsal['protocol_binding']['window_status']=='NOT_TRIGGERED'
+    assert rehearsal['protocol_binding']['windows'] is None
+    # After the trigger record exists, formal capture proceeds.
+    assert formal.main(cli+['--trigger-record',str(protocol.trigger)])==2
+    assert len(monitored)==2 and monitored[1]['seconds']==7200
+    assert monitored[1]['capture_clock'] is not None and monitored[1]['drill'] is not None
+    preflight = next(path for path in tmp_path.glob('aletheia-v513-formal/*/audit/preflight.json')
+                     if verified(path)['body']['provenance']['capture_name']==formal_binding.CAPTURE)
     result = verified(preflight)['body']
     assert result['state']=='PASS'
     assert all(result['provenance'][key]==value for key,value in formal_binding.NETWORK_ROUTE.items())
@@ -300,3 +341,61 @@ def test_prior_mm03_start_blocks_repeat_and_old_manifest_is_compatible(tmp_path)
     seal(sessions/'new.start.json',{'provenance':{'capture_name':formal_binding.CAPTURE}})
     with pytest.raises(ValueError,match='MM03_FORMAL_CAPTURE_ALREADY_STARTED'):
         formal.ensure_new_capture(tmp_path)
+
+
+def test_missing_protocol_file_rejected(protocol, tmp_path):
+    with pytest.raises(ValueError,match='MM03_PROTOCOL_FILE_INVALID'):
+        formal_binding.load_binding(tmp_path/'absent'/formal_binding.PROTOCOL_FILE,protocol.digest,
+            protocol.parent,revision=REVISION,runner=protocol.runner,
+            runner_digest=protocol.runner_digest,raw_allowed=True,
+            trigger_record=protocol.trigger)
+
+
+def test_untriggered_formal_blocked_rehearsal_allowed(protocol, tmp_path):
+    missing = tmp_path/'absent-registry'/'rulings'/'mm03a-v1.1.0-validation-trigger.json'
+    with pytest.raises(ValueError,match='MM03_VALIDATION_NOT_TRIGGERED'):
+        bind(protocol,trigger_record=missing)
+    result = bind(protocol,trigger_record=missing,require_trigger=False)
+    assert result['window_status']=='NOT_TRIGGERED' and result['windows'] is None
+    assert result['validation_start_utc'] is None and result['trigger_record'] is None
+
+
+def test_triggered_windows_computed_from_anchor(protocol):
+    result = bind(protocol)
+    assert result['window_status']=='TRIGGERED'
+    assert result['validation_start_utc']=='2026-12-18T00:00:00+00:00'
+    windows = result['windows']
+    assert windows['Training']=={'start_utc':'2026-12-04T00:00:00+00:00',
+        'end_utc_exclusive':'2026-12-18T00:00:00+00:00','calendar_days':14}
+    assert windows['Validation']=={'start_utc':'2026-12-18T00:00:00+00:00',
+        'end_utc_exclusive':'2027-01-01T00:00:00+00:00','calendar_days':14}
+    assert windows['Holdout']=={'start_utc':'2027-01-01T00:00:00+00:00',
+        'end_utc_exclusive':'2027-01-29T00:00:00+00:00','calendar_days':28}
+    assert result['preregistration_valid'] is False
+    assert result['preregistration_status']==formal_binding.REGISTRATION_STATUS
+
+
+def test_trigger_record_invalid_variants_rejected(protocol):
+    record = dict(protocol.record, validation_start_utc='2026-12-19T00:00:00+00:00')
+    protocol.trigger.write_text(json.dumps(record))
+    with pytest.raises(ValueError,match='MM03_TRIGGER_RECORD_INVALID'):
+        bind(protocol)
+    protocol.trigger.write_text(json.dumps(protocol.record))
+    protocol.device.write_text(json.dumps({'device_id':'macbook-air',
+        'qualification':'unqualified','qualified_at':None}))
+    with pytest.raises(ValueError,match='MM03_TRIGGER_RECORD_INVALID'):
+        bind(protocol)
+
+
+def test_committed_protocol_file_matches_binding(protocol, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    committed = root/'configs'/formal_binding.PROTOCOL_FILE
+    digest = checksum(committed.read_bytes())
+    assert digest=='254de246f71d92e92d087457a83bc223642a25cc224596af4015506d81354a1c'
+    monkeypatch.setattr(formal_binding,'PROTOCOL_SHA256',digest)
+    result = formal_binding.load_binding(committed,digest,
+        root/'configs'/'v5.1'/'protocol.json',revision=REVISION,
+        runner=protocol.runner,runner_digest=protocol.runner_digest,
+        raw_allowed=True,trigger_record=protocol.trigger)
+    assert result['protocol_version']=='MM03-A-V1.1.0'
+    assert result['decision_id']=='ALETHEIA-MM03A-REFREEZE-2026-12-17'

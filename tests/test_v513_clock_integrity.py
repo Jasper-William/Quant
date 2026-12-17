@@ -531,6 +531,7 @@ def _formal_entry(monkeypatch,tmp_path,protocol,*,retry,calibration=None,guard_m
     argv = ['--release-sha',REVISION,
             '--runner-sha256',checksum(Path(formal.__file__).read_bytes()),
             '--protocol-file',str(protocol.path),'--protocol-sha256',protocol.digest,
+            '--trigger-record',str(protocol.trigger),
             '--settings-home',str(tmp_path),'--clock-guard-ms',str(guard_ms)]
     if retry:
         argv += ['--retry-01','--supersedes-session-id','a'*32,
